@@ -40,6 +40,10 @@ python3 show_ros_image.py --gui --serial 343122300393 --stream Depth+Color+IR1
 # Headless mode (default) — automated test, 30 s timeout
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 30
 
+# 15 FPS depth profile using its full topic path
+python3 show_ros_image.py --topic /realsense/D555_343122300393_Depth \
+    --min-fps 13.5 --duration 10
+
 # On-device aligned depth (enable the firmware topic first)
 ros2 param set /D555_343122300393 Depth.option.Align_Depth 1
 python3 show_ros_image.py --serial 343122300393 --stream AlignedDepth --duration 10
@@ -121,6 +125,8 @@ export ROS_DOMAIN_ID=2
 |--------|---------|-------------|
 | `--serial` | auto-detect | D555 serial number(s), comma-separated for multi-camera |
 | `--stream` | `Depth` | Stream name(s), `+` or `,` separated |
+| `--topic` | unset | Subscribe to one full topic path and infer the serial from a native D555 path |
+| `--min-fps` | 29.5 for images, 0.1 for point clouds and strings | Override the minimum received rate for every selected stream |
 | `--gui` | off (headless) | Enable tiled GUI window |
 | `--duration` | 0 (infinite) | Auto-exit after N seconds |
 | `--debug` | off | Capture pcap (tshark) for DDS analysis |
@@ -131,12 +137,12 @@ export ROS_DOMAIN_ID=2
 
 ### Pass/Fail Criteria (Headless)
 
-- **PASS:** Image streams require HW FPS >= 29.5 and at least one frame received.
+- **PASS:** Image streams require at least one frame and a received rate of at least 29.5 FPS by default. Set `--min-fps` for other profiles.
 - **PointCloud2 PASS:** PointCloud2 smoke tests require at least one sample and HW FPS >= 0.1. The app keeps hidden Depth + Color guard subscribers active for PointCloud streams.
 - **String Topic PASS:** Diagnostics and FirmwareLog smoke tests require at least one sample and HW FPS >= 0.1.
 - **FAIL:** Otherwise. Log and pcap (if `--debug`) are preserved for analysis.
 - On PASS, log/pcap artifacts are auto-deleted.
-- If `ros2 topic hz <topic>` reports less than 29.5 FPS, the app will fail by design even when callbacks are received.
+- Before subscribing to a D555, the viewer checks that the host interface MTU is at least the camera MTU.
 
 On the tested D555 r58.3 firmware, `AlignedDepth` passed as
 `sensor_msgs/msg/Image`, and `Depth_Color_Points` passed as

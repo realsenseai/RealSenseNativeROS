@@ -40,6 +40,7 @@ setup(
     entry_points={
         'console_scripts': [
             'd555_color_relay = d555_bringup.d555_color_relay:main',
+            'd555_qos_relay = d555_bringup.d555_qos_relay:main',
         ],
     },
 )

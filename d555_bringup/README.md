@@ -63,13 +63,13 @@ ros2 launch d555_bringup d555_bringup.launch.py serial:=<SERIAL>
 ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393 \
     cam_x:=0.30 cam_z:=0.15 cam_pitch:=-0.2618
 
-# Color relay only (no point cloud)
+# Mounting TF and color relay only
 ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393 \
-    enable_pointcloud:=false
+    enable_pointcloud:=false enable_depth_align:=false
 
 # Depth-only point cloud (no color needed)
 ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393 \
-    pointcloud_type:=xyz enable_color_relay:=false
+    pointcloud_type:=xyz enable_depth_align:=false enable_color_relay:=false
 
 # Use on-device aligned depth instead of host-side alignment
 ros2 param set /D555_343122300393 Depth.option.Align_Depth 1
@@ -77,8 +77,10 @@ ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393 \
     use_device_align:=true
 ```
 
-`use_device_align:=true` changes the host subscription path only. It does not
-set firmware parameters; enable `Depth.option.Align_Depth` before launching.
+Enable `Depth.option.Align_Depth` on the camera before launching with
+`use_device_align:=true`. Use matching color and aligned-depth resolutions for XYZRGB. For metric XYZ/XYZRGB
+output from 16-bit images, set `Depth.option.Depth_Units` to `0.001` meters,
+the scale assumed by `depth_image_proc`.
 
 ## Nodes
 
@@ -86,6 +88,7 @@ set firmware parameters; enable `Depth.option.Align_Depth` before launching.
 |------|---------|-------------|
 | `static_transform_publisher` | `tf2_ros` | Publishes `base_link` → `camera_link` static TF with configurable 6-DOF pose |
 | `d555_color_relay` | `d555_bringup` | Converts YUV422/NV12 color images to RGB8 (saves Ethernet bandwidth — 2 bytes/pixel vs 3) |
+| `d555_qos_relay` | `d555_bringup` | Forwards Best Effort depth and calibration to the Reliable inputs of `depth_image_proc` |
 | `register_node` | `depth_image_proc` | Host-side depth-to-color alignment (Mode A only) |
 | `point_cloud_xyzrgb_node` | `depth_image_proc` | Generates `PointCloud2` from aligned depth + RGB |
 
@@ -115,7 +118,8 @@ D555 Color ──► d555_color_relay ──► /camera/color/image_raw ──�
 ```
 
 The host runs `depth_image_proc/register_node` to align the raw depth image
-to the color camera's coordinate frame using the camera intrinsics.
+to the color camera's coordinate frame using its intrinsics and the native
+camera's namespaced static transforms.
 
 ### Mode B — Device-side alignment (`use_device_align:=true`)
 
@@ -124,8 +128,8 @@ D555 Aligned_Depth_To_Color ──► point_cloud_xyzrgb ──► /camera/point
 D555 Color ──► d555_color_relay ──► /camera/color/image_raw ──┘
 ```
 
-The D555 performs depth-to-color alignment on-device. The host directly
-consumes the pre-aligned depth stream.
+The D555 performs depth-to-color alignment on-device. Bringup relays the
+aligned depth and its calibration to the host topics shown below.
 
 Before using this mode:
 
@@ -156,7 +160,8 @@ you want a realsense-ros-compatible topic generated on the host.
 |------------|---------------------|
 | `/camera/color/image_raw` (rgb8) | `/realsense/D555_<serial>_Color` (yuv422) |
 | `/camera/aligned_depth/image_raw` | Computed by `register_node` or `/realsense/D555_<serial>_Aligned_Depth_To_Color` when `use_device_align:=true` |
-| `/camera/points2` | Computed by `point_cloud_xyzrgb_node` on the host |
+| `/camera/aligned_depth/camera_info` | Calibration for the aligned depth image |
+| `/camera/points2` | Computed by `point_cloud_xyzrgb_node` or `point_cloud_xyz_node` on the host |
 | `/realsense/D555_<serial>_Depth_Color_Points` | Native firmware publisher, gated by `Depth.option.Enable_PointCloud` |
 | `/tf_static` | `base_link` → `camera_link` from launch args |
 
