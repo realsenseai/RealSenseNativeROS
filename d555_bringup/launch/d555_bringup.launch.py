@@ -131,6 +131,7 @@ def _launch_setup(context):
     aligned_info = f'/{camera_name}/aligned_depth/camera_info'
     native_depth = f'/{camera_name}/native_depth'
     relay_depth = host_align or use_device_align or enable_pointcloud
+    xyzrgb = enable_pointcloud and pointcloud_type == 'xyzrgb'
     if use_device_align:
         depth_source = f'{device_prefix}_Aligned_Depth_To_Color'
         depth_topic, depth_info = aligned_depth, aligned_info
@@ -159,7 +160,7 @@ def _launch_setup(context):
             'camera_frame': camera_frame,
             'depth_frame': f'{camera_name}_depth_optical_frame',
             'relay_depth': relay_depth,
-            'relay_color_info': host_align,
+            'relay_color_info': host_align or xyzrgb,
         }],
     ))
 
@@ -181,7 +182,9 @@ def _launch_setup(context):
         depth_topic, depth_info = aligned_depth, aligned_info
 
     if enable_pointcloud:
-        nodes.append(_make_pc_node(camera_name, depth_topic, depth_info, pointcloud_type))
+        # XYZRGB projects registered depth with the RGB calibration.
+        pc_info = color_info if xyzrgb else depth_info
+        nodes.append(_make_pc_node(camera_name, depth_topic, pc_info, pointcloud_type))
 
     return nodes
 

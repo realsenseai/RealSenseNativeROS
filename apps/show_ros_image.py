@@ -339,7 +339,7 @@ def _try_read_device_ufo_from_serial() -> str:
 
 def check_stream_network_preconditions(device_info: dict, serial: str,
                                        check_ufo: bool = False) -> bool:
-    """Check that the host interface can receive packets up to the device MTU."""
+    """Dump device MTU/traffic_delay/UFO and verify host MTU matches."""
     camera_ip = None
     device_mtu = None
     traffic_delay_us = None
@@ -404,11 +404,12 @@ def check_stream_network_preconditions(device_info: dict, serial: str,
         print("[ERROR] Missing MTU value, cannot validate consistency")
         return False
 
-    if int(host_mtu) < int(device_mtu):
-        print(f"[ERROR] Host MTU {host_mtu} is smaller than device MTU {device_mtu}")
+    if str(device_mtu) != str(host_mtu):
+        print(f"[ERROR] MTU mismatch: device={device_mtu}, host={host_mtu}")
+        print("        After changing device MTU/UFO, reboot device and rerun stream test")
         return False
 
-    print(f"[OK] Host MTU accommodates device MTU: {host_mtu} >= {device_mtu}")
+    print(f"[OK] MTU matched: {device_mtu}")
     return True
 
 

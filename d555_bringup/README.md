@@ -8,47 +8,26 @@ color format conversion, depth alignment, and point cloud generation.
 
 ## Prerequisites
 
-- **ROS 2 Humble** (Ubuntu 22.04) or **ROS 2 Jazzy with Cyclone DDS** (Ubuntu 24.04)
+- **ROS 2 Humble** (Ubuntu 22.04), **ROS 2 Jazzy** (Ubuntu 24.04), or **ROS 2 Lyrical** (Ubuntu 26.04)
 - **D555 camera** connected via Ethernet (default IP `192.168.11.55`)
 - **Firmware** >= 7.58 (for Aligned_Depth_To_Color, native PointCloud2 publisher, ObjectDetection, and metadata topics)
 - `ROS_DOMAIN_ID` matching the device (e.g., `export ROS_DOMAIN_ID=2`)
-- On Jazzy, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`
+- Fast DDS on any of these distributions, or Cyclone DDS on Jazzy and Lyrical
 
-Install dependencies:
-
-```bash
-sudo apt install ros-humble-tf2-ros ros-humble-depth-image-proc \
-                 ros-humble-cv-bridge ros-humble-image-transport \
-                 ros-humble-image-transport-plugins
-pip3 install opencv-python numpy
-```
-
-For Jazzy, install the same package set with the `ros-jazzy-` prefix and
-Cyclone DDS:
+Install dependencies, replacing `<distro>` with `humble`, `jazzy`, or `lyrical`:
 
 ```bash
-sudo apt install ros-jazzy-rmw-cyclonedds-cpp \
-                 ros-jazzy-tf2-ros ros-jazzy-depth-image-proc \
-                 ros-jazzy-cv-bridge ros-jazzy-image-transport \
-                 ros-jazzy-image-transport-plugins
-pip3 install opencv-python numpy
+sudo apt install ros-<distro>-tf2-ros ros-<distro>-tf2-ros-py \
+                 ros-<distro>-depth-image-proc ros-<distro>-cv-bridge \
+                 ros-<distro>-image-transport ros-<distro>-image-transport-plugins \
+                 python3-opencv python3-numpy
 ```
 
 ## Build
 
 ```bash
 cd ~/code/RealSenseNativeROS
-source /opt/ros/humble/setup.bash
-colcon build --packages-select d555_bringup --symlink-install
-source install/setup.bash
-```
-
-For Jazzy:
-
-```bash
-cd ~/code/RealSenseNativeROS
-source /opt/ros/jazzy/setup.bash
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source /opt/ros/<distro>/setup.bash
 colcon build --packages-select d555_bringup --symlink-install
 source install/setup.bash
 ```
@@ -160,6 +139,7 @@ you want a realsense-ros-compatible topic generated on the host.
 |------------|---------------------|
 | `/camera/color/image_raw` (rgb8) | `/realsense/D555_<serial>_Color` (yuv422) |
 | `/camera/aligned_depth/image_raw` | Computed by `register_node` or `/realsense/D555_<serial>_Aligned_Depth_To_Color` when `use_device_align:=true` |
+| `/camera/color/camera_info` | `/realsense/D555_<serial>_Color/camera_info`, used by `register_node` and XYZRGB |
 | `/camera/aligned_depth/camera_info` | Calibration for the aligned depth image |
 | `/camera/points2` | Computed by `point_cloud_xyzrgb_node` or `point_cloud_xyz_node` on the host |
 | `/realsense/D555_<serial>_Depth_Color_Points` | Native firmware publisher, gated by `Depth.option.Enable_PointCloud` |

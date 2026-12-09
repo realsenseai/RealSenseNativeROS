@@ -13,8 +13,10 @@
 
 [![humble](https://img.shields.io/badge/-HUMBLE-orange?style=flat-square&logo=ros)](https://docs.ros.org/en/humble/index.html)
 [![jazzy](https://img.shields.io/badge/-JAZZY-orange?style=flat-square&logo=ros)](https://docs.ros.org/en/jazzy/index.html)
+[![lyrical](https://img.shields.io/badge/-LYRICAL-orange?style=flat-square&logo=ros)](https://docs.ros.org/en/lyrical/index.html)
 [![ubuntu22](https://img.shields.io/badge/-UBUNTU%2022.04-blue?style=flat-square&logo=ubuntu&logoColor=white)](https://releases.ubuntu.com/jammy/)
 [![ubuntu24](https://img.shields.io/badge/-UBUNTU%2024.04-blue?style=flat-square&logo=ubuntu&logoColor=white)](https://releases.ubuntu.com/noble/)
+[![ubuntu26](https://img.shields.io/badge/-UBUNTU%2026.04-blue?style=flat-square&logo=ubuntu&logoColor=white)](https://releases.ubuntu.com/resolute/)
 
 <hr>
 
@@ -66,7 +68,7 @@ The RealSense D555 camera includes a **native ROS2 interface** implemented direc
 | **TF / Extrinsics** | ✅ Published (`/tf`, `/tf_static`) | ✅ Published (`/realsense/<SN>/tf_static`) |
 | **Metadata** | ✅ `realsense2_camera_msgs/msg/Metadata` | ✅ `std_msgs/msg/String` (JSON) by default on current firmware |
 | **Point Cloud** | ✅ Host-generated | ✅ Native PointCloud2 publisher, gated by `Depth.option.Enable_PointCloud` |
-| **ROS Version** | Humble, Jazzy, Kilted, Rolling | Humble with Fast DDS; Jazzy with Cyclone DDS |
+| **ROS Version** | Humble, Jazzy, Kilted, Rolling | Humble with Fast DDS; Jazzy and Lyrical with Fast DDS or Cyclone DDS |
 
 <hr>
 
@@ -75,31 +77,34 @@ The RealSense D555 camera includes a **native ROS2 interface** implemented direc
 ### Prerequisites
 - **Network:** The D555 device must be on the same network subnet as the host PC (e.g., `192.168.11.x/24`, subnet mask `255.255.255.0`).
 - **Multicast:** The network must support UDP multicast for DDS discovery.
-- **ROS2 and DDS:** Humble with eProsima Fast DDS (`rmw_fastrtps_cpp`), or Jazzy with Cyclone DDS (`rmw_cyclonedds_cpp`).
-- **MTU:** The host interface and every link along the path must accommodate the camera's configured MTU. Standard MTU 1500 works for native streaming. If you configure MTU 9000 on the camera, enable jumbo frames along the path.
+- **ROS2 and DDS:** Humble with eProsima Fast DDS (`rmw_fastrtps_cpp`), or Jazzy or Lyrical with Fast DDS or Cyclone DDS (`rmw_cyclonedds_cpp`).
+- **MTU:** 9000 (this is the factory default and can be changed via device configuration). Jumbo frames are required on both host and device.
 
 ### Step 1: Install a ROS2 Distribution
 
 Follow the official installation guide for your platform:
 
-- **Ubuntu 22.04:** ROS2 Humble installation guide at `https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debians.html`
-- **Ubuntu 24.04:** ROS2 Jazzy installation guide at `https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debians.html`
+- **Ubuntu 22.04:** ROS2 Humble installation guide at `https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html`
+- **Ubuntu 24.04:** ROS2 Jazzy installation guide at `https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html`
+- **Ubuntu 26.04:** ROS2 Lyrical installation guide at `https://docs.ros.org/en/lyrical/Get-Started/Installation/Ubuntu-Install-Debs.html`
 
-For Jazzy hosts, install and select Cyclone DDS before using the D555 native ROS
-interface:
+Fast DDS is the default middleware on all three distributions:
 
 ```bash
-sudo apt install ros-jazzy-rmw-cyclonedds-cpp
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/<distro>/setup.bash   # humble, jazzy, or lyrical
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+```
+
+On Jazzy and Lyrical, Cyclone DDS also works:
+
+```bash
+sudo apt install ros-<distro>-rmw-cyclonedds-cpp
+source /opt/ros/<distro>/setup.bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ```
 
-For Humble hosts:
-
-```bash
-source /opt/ros/humble/setup.bash
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-```
+Older firmware can intermittently miss discovery with Fast DDS on Jazzy. Update
+the firmware (Step 1.5) or select Cyclone DDS on such devices.
 
 ### Step 1.5: Update Device Firmware
 
@@ -121,10 +126,7 @@ For the best experience, ensure your D555 is running the latest firmware:
    ```bash
    export ROS_DOMAIN_ID=0
    ```
-5. On Jazzy, keep Cyclone DDS selected in every shell that runs ROS commands:
-   ```bash
-   export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-   ```
+5. Use the same `RMW_IMPLEMENTATION` in every shell that runs ROS commands.
 
 ### Step 3: Verify Device Discovery
 
@@ -145,9 +147,11 @@ ros2 param describe /D555_343122300393 Device.Info
 
 > **DDS Discovery:** If the device does not appear immediately, allow up to 30 seconds for DDS discovery to complete. In some network configurations, you may need to increase the DDS discovery timeout. Refer to your DDS middleware documentation (e.g., FastDDS, CycloneDDS) for details on configuring discovery-related timeouts.
 
-> **Jazzy Note:** The D555 native ROS interface requires Cyclone DDS on Jazzy.
-> If `ros2 node list` does not discover the camera on Jazzy, verify
-> `echo $RMW_IMPLEMENTATION` prints `rmw_cyclonedds_cpp`.
+> **Mixed Distributions:** Humble uses a different ROS graph format from Jazzy
+> and Lyrical. Do not run Humble hosts and Jazzy or Lyrical hosts on the
+> camera's `ROS_DOMAIN_ID` at the same time, including a leftover `ros2 daemon`.
+> Stop the other host's daemon with `ros2 daemon stop` in a shell that has the
+> same `ROS_DOMAIN_ID` before switching distributions.
 
 <hr>
 
@@ -887,21 +891,21 @@ multiple large streams still report dropped samples.
 7. **High-bandwidth DDS Loss:** With MTU 9000 and `Device.Transmission_Delay=0`, some hosts may receive Depth at about 15-17 FPS and Color/compressed at about 21-23 FPS even though the profile is 30 FPS. This is most visible when one camera publishes multiple large topics. Set `Device.Transmission_Delay` to `36` us before high-bandwidth tests.
 8. **Firmware Log Topic:** `/realsense/<SN>/firmware_log` is disabled at boot and publishes only when `Device.Log_Enable=true` and a subscriber is present. Keep `Device.Log_Level` conservative for normal use, and disable it again after collecting logs. The topic may remain visible in discovery after first enable, but samples stop when disabled.
 9. **Parameter Name Compatibility:** `Depth.option_Gain` and other underscore-separated legacy aliases are not supported on r58.3. Test scripts should discover parameters with `ros2 param list` and skip options that are absent.
+10. **One ROS Graph Format per Domain:** The camera serves one ROS graph format at a time. Humble hosts and Jazzy or Lyrical hosts can use the camera one after another, but not at the same time on the same `ROS_DOMAIN_ID`.
 
 <hr>
 
 ## Troubleshooting
 
 ### Device not found in `ros2 node list`
-- **Cause:** Firewall blocking multicast, different `ROS_DOMAIN_ID`, wrong DDS middleware on Jazzy, or network misconfiguration.
+- **Cause:** Firewall blocking multicast, different `ROS_DOMAIN_ID`, a Humble host or daemon active alongside Jazzy or Lyrical on the same domain, or network misconfiguration.
 - **Fix:**
   ```bash
   # Check ROS_DOMAIN_ID matches (default 0)
   echo $ROS_DOMAIN_ID
 
-  # Jazzy only: verify Cyclone DDS is selected
-  echo $RMW_IMPLEMENTATION
-  export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+  # Stop a daemon left by another ROS distribution on this domain
+  ros2 daemon stop
 
   # Inspect the host interface and verify network connectivity
   ip route get <device_ip>

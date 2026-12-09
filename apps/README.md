@@ -2,10 +2,10 @@
 
 Sample applications for the Intel RealSense D555 camera's native ROS2 interface.
 
-> **Prerequisites:** ROS2 Humble, or ROS2 Jazzy with Cyclone DDS, Python 3.10+, OpenCV (`pip3 install opencv-python`).
+> **Prerequisites:** ROS2 Humble, Jazzy, or Lyrical, Python 3.10+, OpenCV (`pip3 install opencv-python`, or `sudo apt install python3-opencv` on Ubuntu 24.04 and 26.04).
 > The D555 must be connected via Ethernet on the same subnet (default IP: `192.168.11.55`).
 > Set `ROS_DOMAIN_ID` to match the device (e.g., `export ROS_DOMAIN_ID=2`).
-> On Jazzy, also set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`.
+> Fast DDS works on all three distributions; Cyclone DDS also works on Jazzy and Lyrical.
 
 ---
 
@@ -96,11 +96,10 @@ python3 show_ros_image.py --gui --serial 343122300393,344522301530 --stream Dept
 python3 show_ros_image.py --debug --serial 343122300393 --stream Color --duration 30
 ```
 
-For Jazzy, use Cyclone DDS in the shell before running the same commands:
+For Jazzy or Lyrical, source that distribution before running the same commands:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source /opt/ros/jazzy/setup.bash   # or /opt/ros/lyrical/setup.bash
 export ROS_DOMAIN_ID=2
 ```
 
@@ -142,7 +141,7 @@ export ROS_DOMAIN_ID=2
 - **String Topic PASS:** Diagnostics and FirmwareLog smoke tests require at least one sample and HW FPS >= 0.1.
 - **FAIL:** Otherwise. Log and pcap (if `--debug`) are preserved for analysis.
 - On PASS, log/pcap artifacts are auto-deleted.
-- Before subscribing to a D555, the viewer checks that the host interface MTU is at least the camera MTU.
+- Before subscribing to a D555, the viewer checks that the host interface MTU matches the camera MTU.
 
 On the tested D555 r58.3 firmware, `AlignedDepth` passed as
 `sensor_msgs/msg/Image`, and `Depth_Color_Points` passed as
@@ -191,9 +190,9 @@ Exit: `q` or close window (GUI), `Ctrl-C` or `--duration` timeout (headless).
 
 | Package | Install |
 |---------|---------|
-| `rclpy` | Included with ROS2 Humble/Jazzy |
+| `rclpy` | Included with ROS2 Humble/Jazzy/Lyrical |
 | `opencv-python` | `pip3 install opencv-python` |
-| `cv_bridge` | `sudo apt install ros-humble-cv-bridge` |
+| `cv_bridge` | `sudo apt install ros-<distro>-cv-bridge` |
 | `numpy` | `pip3 install numpy` |
 | `tshark` (optional, `--debug`) | `sudo apt install tshark` |
 
@@ -272,7 +271,7 @@ python3 d555_3d_reconstruction_v4.py
 
 | Package | Install |
 |---------|---------|
-| `rclpy` | Included with ROS2 Humble/Jazzy |
+| `rclpy` | Included with ROS2 Humble/Jazzy/Lyrical |
 | `opencv-python` | `pip3 install opencv-python` |
 | `numpy` | `pip3 install numpy` |
 | `open3d` (optional, for PLY export) | `pip3 install open3d` |
