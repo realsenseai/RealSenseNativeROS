@@ -8,13 +8,13 @@ color format conversion, depth alignment, and point cloud generation.
 
 ## Prerequisites
 
-- **ROS 2 Humble** (Ubuntu 22.04), **ROS 2 Jazzy** (Ubuntu 24.04), or **ROS 2 Lyrical** (Ubuntu 26.04)
+- **ROS 2 Humble** (Ubuntu 22.04) or **ROS 2 Jazzy** (Ubuntu 24.04)
 - **D555 camera** connected via Ethernet (default IP `192.168.11.55`)
 - **Firmware** >= 7.58 (for Aligned_Depth_To_Color, native PointCloud2 publisher, ObjectDetection, and metadata topics)
 - `ROS_DOMAIN_ID` matching the device (factory default `0`; examples elsewhere use `2`)
-- Fast DDS or Cyclone DDS
+- A ROS 2 middleware and firmware combination listed under Prerequisites in the [main README](../README.md)
 
-Install dependencies, replacing `<distro>` with `humble`, `jazzy`, or `lyrical`:
+Install dependencies, replacing `<distro>` with `humble` or `jazzy`:
 
 ```bash
 sudo apt install ros-<distro>-tf2-ros ros-<distro>-tf2-ros-py \

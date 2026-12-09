@@ -1,11 +1,11 @@
 # D555 ROS2 Application Suite
 
-Sample applications for the RealSense D555 camera's native ROS2 interface.
+Sample applications for the Intel RealSense D555 camera's native ROS2 interface.
 
-> **Prerequisites:** ROS2 Humble, Jazzy, or Lyrical, Python 3.10+, OpenCV (`pip3 install opencv-python`, or `sudo apt install python3-opencv` on Ubuntu 24.04 and 26.04).
+> **Prerequisites:** ROS2 Humble, or ROS2 Jazzy with Cyclone DDS, Python 3.10+, OpenCV (`pip3 install opencv-python`).
 > The D555 must be connected via Ethernet on the same subnet (default IP: `192.168.11.55`).
-> Set `ROS_DOMAIN_ID` to match the device. The examples use `2`; the camera's factory default is `0`.
-> Fast DDS and Cyclone DDS both work on all three distributions.
+> Set `ROS_DOMAIN_ID` to match the device (e.g., `export ROS_DOMAIN_ID=2`).
+> On Jazzy, also set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`.
 
 ---
 
@@ -28,7 +28,7 @@ Designed for both interactive viewing and automated CI/regression testing.
 
 ```bash
 source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
+export ROS_DOMAIN_ID=2
 cd apps/
 
 # GUI mode — single stream
@@ -40,10 +40,6 @@ python3 show_ros_image.py --gui --serial 343122300393 --stream Depth+Color+IR1
 # Headless mode (default) — automated test, 30 s timeout
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 30
 
-# 15 FPS depth profile using its full topic path
-python3 show_ros_image.py --topic /realsense/D555_343122300393_Depth \
-    --min-fps 13.5 --duration 10
-
 # On-device aligned depth (enable the firmware topic first)
 ros2 param set /D555_343122300393 Depth.option.Align_Depth 1
 python3 show_ros_image.py --serial 343122300393 --stream AlignedDepth --duration 10
@@ -54,20 +50,19 @@ ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 2
 python3 show_ros_image.py --serial 343122300393 --stream PointCloud --duration 10
 ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 0
 
-# Temporal + decimation depth-filter smoke test.
+# r58.3 temporal + decimation depth-filter smoke test.
 # Configure filters before starting Depth/AlignedDepth/PointCloud subscribers.
 ros2 param set /D555_343122300393 Depth.filter.Temporal.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Magnitude 2
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
 
-# Improved close range depth (MinZ) is a separate pre-stream mode, not combined
-# with decimation. Use .Enable 1 on firmware that lists Enable, or .Mode 1
-# (Downscale) or 2 (High-Res) on firmware that lists Mode.
+# MinZ mode is exposed as Improved_Close_Range_Depth.Enable.
+# Use it as a separate pre-stream mode, not together with decimation on r58.3.
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
 
 # Device diagnostics JSON topic
 python3 show_ros_image.py --serial 343122300393 --stream Diagnostics --duration 5
@@ -97,11 +92,12 @@ python3 show_ros_image.py --gui --serial 343122300393,344522301530 --stream Dept
 python3 show_ros_image.py --debug --serial 343122300393 --stream Color --duration 30
 ```
 
-For Jazzy or Lyrical, source that distribution before running the same commands:
+For Jazzy, use Cyclone DDS in the shell before running the same commands:
 
 ```bash
-source /opt/ros/jazzy/setup.bash   # or /opt/ros/lyrical/setup.bash
-export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
+source /opt/ros/jazzy/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=2
 ```
 
 <details>
@@ -125,8 +121,6 @@ export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 |--------|---------|-------------|
 | `--serial` | auto-detect | D555 serial number(s), comma-separated for multi-camera |
 | `--stream` | `Depth` | Stream name(s), `+` or `,` separated |
-| `--topic` | unset | Subscribe to one full topic path and infer the serial from a native D555 path |
-| `--min-fps` | 29.5 for images, 0.1 for point clouds and strings | Override the minimum received rate for every selected stream |
 | `--gui` | off (headless) | Enable tiled GUI window |
 | `--duration` | 0 (infinite) | Auto-exit after N seconds |
 | `--debug` | off | Capture pcap (tshark) for DDS analysis |
@@ -137,14 +131,14 @@ export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 
 ### Pass/Fail Criteria (Headless)
 
-- **PASS:** Image streams require at least one frame and a received rate of at least 29.5 FPS by default. Set `--min-fps` for other profiles.
+- **PASS:** Image streams require HW FPS >= 29.5 and at least one frame received.
 - **PointCloud2 PASS:** PointCloud2 smoke tests require at least one sample and HW FPS >= 0.1. The app keeps hidden Depth + Color guard subscribers active for PointCloud streams.
 - **String Topic PASS:** Diagnostics and FirmwareLog smoke tests require at least one sample and HW FPS >= 0.1.
 - **FAIL:** Otherwise. Log and pcap (if `--debug`) are preserved for analysis.
 - On PASS, log/pcap artifacts are auto-deleted.
-- Before subscribing to a D555, the viewer checks that the host interface MTU matches the camera MTU.
+- If `ros2 topic hz <topic>` reports less than 29.5 FPS, the app will fail by design even when callbacks are received.
 
-On tested 7.58 firmware, `AlignedDepth` passed as
+On the tested D555 r58.3 firmware, `AlignedDepth` passed as
 `sensor_msgs/msg/Image`, and `Depth_Color_Points` passed as
 `sensor_msgs/msg/PointCloud2` with `x,y,z,rgb` fields after
 `Depth.option.Enable_PointCloud=2`. The PointCloud smoke path uses one
@@ -156,16 +150,16 @@ enabling the depth-cache distance path. The overlay still subscribes to
 `/realsense/<SN>_ObjectDetection` and draws detections when messages contain
 detection boxes.
 
-For depth filters, `Depth.filter.Temporal.*` and
+For r58.3 depth filters, `Depth.filter.Temporal.*` and
 `Depth.filter.Decimation.*` are the tested temporal + decimation path. MinZ is
 not exposed as a literal `MinZ` parameter; use
-`Depth.filter.Improved_Close_Range_Depth.Enable` or `.Mode`, whichever your
-firmware lists, and keep it separate from decimation. Diagnostics are published as `std_msgs/msg/String` JSON on
+`Depth.filter.Improved_Close_Range_Depth.Enable` and keep it separate from
+decimation. Diagnostics are published as `std_msgs/msg/String` JSON on
 `/realsense/<SN>/diagnostics` when subscribed.
 
 Firmware logs are published as `std_msgs/msg/String` JSON on
 `/realsense/<SN>/firmware_log` after `Device.Log_Enable=true` and a subscriber
-is present. On 7.58 firmware, the topic may remain visible in DDS
+is present. On current r58.3 builds, the topic may remain visible in DDS
 discovery after being enabled once, but it does not emit samples after
 `Device.Log_Enable=false`. The stream is event-driven, so a short `FirmwareLog`
 smoke test can fail if no firmware log is emitted during the test window. Keep
@@ -191,9 +185,9 @@ Exit: `q` or close window (GUI), `Ctrl-C` or `--duration` timeout (headless).
 
 | Package | Install |
 |---------|---------|
-| `rclpy` | Included with ROS2 Humble/Jazzy/Lyrical |
+| `rclpy` | Included with ROS2 Humble/Jazzy |
 | `opencv-python` | `pip3 install opencv-python` |
-| `cv_bridge` | `sudo apt install ros-<distro>-cv-bridge` |
+| `cv_bridge` | `sudo apt install ros-humble-cv-bridge` |
 | `numpy` | `pip3 install numpy` |
 | `tshark` (optional, `--debug`) | `sudo apt install tshark` |
 
@@ -223,7 +217,7 @@ PointCloud2 publisher.
 
 ```bash
 source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
+export ROS_DOMAIN_ID=2
 cd apps/
 
 # GUI mode — interactive 3D viewer
@@ -272,7 +266,7 @@ python3 d555_3d_reconstruction_v4.py
 
 | Package | Install |
 |---------|---------|
-| `rclpy` | Included with ROS2 Humble/Jazzy/Lyrical |
+| `rclpy` | Included with ROS2 Humble/Jazzy |
 | `opencv-python` | `pip3 install opencv-python` |
 | `numpy` | `pip3 install numpy` |
 | `open3d` (optional, for PLY export) | `pip3 install open3d` |

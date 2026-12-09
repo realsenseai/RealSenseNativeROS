@@ -78,7 +78,8 @@ def _launch_setup(context):
     cam_yaw = LaunchConfiguration('cam_yaw').perform(context)
     use_device_align = LaunchConfiguration('use_device_align').perform(context).lower() == 'true'
     enable_pointcloud = LaunchConfiguration('enable_pointcloud').perform(context).lower() == 'true'
-    enable_depth_align = LaunchConfiguration('enable_depth_align').perform(context).lower() == 'true'
+    enable_depth_align = (
+        LaunchConfiguration('enable_depth_align').perform(context).lower() == 'true')
     host_align = enable_depth_align and not use_device_align
     enable_color_relay = LaunchConfiguration('enable_color_relay').perform(context)
     pointcloud_type = LaunchConfiguration('pointcloud_type').perform(context)

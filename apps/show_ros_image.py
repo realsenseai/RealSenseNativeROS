@@ -95,7 +95,6 @@ import signal
 import time
 import subprocess
 import collections
-import math
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
@@ -289,10 +288,10 @@ def _run_cmd(cmd: list[str], timeout_sec: float = 8.0) -> tuple[bool, str]:
         return False, str(e)
 
 
-def _parse_rs_dds_config_net(serial: str) -> dict:
+def _parse_rs_dds_config_net() -> dict:
     """Parse IP/MTU/traffic delay from rs-dds-config output."""
     info = {"camera_ip": None, "device_mtu": None, "traffic_delay_us": None}
-    ok, out = _run_cmd(["rs-dds-config", "--serial-number", serial], timeout_sec=20.0)
+    ok, out = _run_cmd(["rs-dds-config"], timeout_sec=20.0)
     if not out:
         return info
 
@@ -337,7 +336,7 @@ def _try_read_device_ufo_from_serial() -> str:
     return matches[-1] if matches else "unknown"
 
 
-def check_stream_network_preconditions(device_info: dict, serial: str,
+def check_stream_network_preconditions(device_info: dict,
                                        check_ufo: bool = False) -> bool:
     """Dump device MTU/traffic_delay/UFO and verify host MTU matches."""
     camera_ip = None
@@ -345,7 +344,7 @@ def check_stream_network_preconditions(device_info: dict, serial: str,
     traffic_delay_us = None
 
     net_line = device_info.get("net", "") or ""
-    m_ip = re.search(r"IP:(\d+(?:\.\d+){3})", net_line)
+    m_ip = re.search(r"IP:(\S+)", net_line)
     if m_ip:
         camera_ip = m_ip.group(1)
     m_mtu = re.search(r"MTU:(\d+)", net_line)
@@ -355,13 +354,11 @@ def check_stream_network_preconditions(device_info: dict, serial: str,
     if m_delay:
         traffic_delay_us = m_delay.group(1)
 
-    # The ROS service provides these fields on current firmware. Only try the
-    # SDK tool when they are missing and query the selected device explicitly.
-    if not camera_ip or not device_mtu:
-        rs_cfg = _parse_rs_dds_config_net(serial)
-        camera_ip = camera_ip or rs_cfg["camera_ip"]
-        device_mtu = device_mtu or rs_cfg["device_mtu"]
-        traffic_delay_us = traffic_delay_us or rs_cfg["traffic_delay_us"]
+    # Fallback to rs-dds-config if Device.Info did not include full fields
+    rs_cfg = _parse_rs_dds_config_net()
+    camera_ip = camera_ip or rs_cfg.get("camera_ip")
+    device_mtu = device_mtu or rs_cfg.get("device_mtu")
+    traffic_delay_us = traffic_delay_us or rs_cfg.get("traffic_delay_us")
 
     ufo_state = _try_read_device_ufo_from_serial() if check_ufo else "skipped"
 
@@ -1117,14 +1114,11 @@ def main():
               "e.g. Depth+IR1+IR2"),
     )
     ap.add_argument(
-        "--topic", help="Single full topic path (overrides --stream and infers the D555 serial)")
+        "--topic", help="Single full topic path (overrides --serial/--stream)")
     ap.add_argument("--domain-id", type=int, help="Override ROS_DOMAIN_ID")
     ap.add_argument("--gui", nargs="?", const="on", default="off",
                     help="GUI mode: 'on' or omitted = enable GUI, 'off' = headless (default: headless).  "
                          "Examples: --gui (enable), --gui on (enable), --gui off (disable).")
-    ap.add_argument("--min-fps", type=float,
-                    help="Minimum received rate for all selected streams. Default: "
-                         "29.5 for images and 0.1 for point clouds or text.")
     ap.add_argument("--debug", action="store_true",
                     help="Capture a pcap (first 10s) for offline DDS analysis.")
     ap.add_argument("--duration", type=float, default=0,
@@ -1139,8 +1133,6 @@ def main():
                     help="Enable object detection overlay.  Subscribes to the dedicated "
                          "OD topic and draws bounding boxes on Color or Color/compressed streams.")
     args = ap.parse_args()
-    if args.min_fps is not None and (not math.isfinite(args.min_fps) or args.min_fps <= 0):
-        ap.error("--min-fps must be a finite number greater than zero")
 
     if args.domain_id is not None:
         os.environ["ROS_DOMAIN_ID"] = str(args.domain_id)
@@ -1158,18 +1150,15 @@ def main():
     serials_raw = args.serial or ""
     serials = [s.strip() for s in re.split(
         r"[,\s]+", serials_raw) if s.strip()]
-    if args.topic:
-        match = re.match(r"^/realsense/D555_(\d+)(?:[_/]|$)", args.topic)
-        serials = [match.group(1)] if match else serials[:1]
-    elif not serials:
-        detected_serial = detect_serial()
-        if detected_serial:
-            serials = [detected_serial]
+    if not args.topic and not serials:
+        _auto = detect_serial()
+        if _auto:
+            serials = [_auto]
     if not args.topic and not serials:
         print("ERROR: no D555 node found. Provide --serial or start the camera node.",
               file=sys.stderr)
         return 3
-    serial = serials[0] if serials else ""
+    serial = serials[0]  # primary serial (used for file tag, device info)
 
     # ── build (topic, label) list ─────────────────────────────────────────────
     if args.topic:
@@ -1191,29 +1180,36 @@ def main():
 
     # ── output file paths ─────────────────────────────────────────────────────
     _script_dir = os.path.dirname(os.path.abspath(__file__))
-    file_tag = _make_file_tag(serial or "topic", streams_info[0][1] if args.topic else args.stream)
+    file_tag = _make_file_tag(serial, args.stream)
     log_path = os.path.join(_script_dir, f"{file_tag}.log")
     pcap_path = os.path.join(
         _script_dir, f"{file_tag}.pcap") if debug_mode else None
 
-    # Query each selected camera before creating its DDS subscriptions.
+    # ── fetch device info (retry up to 2 extra times on transient failure) ────
+    # In multi-serial mode, query ALL cameras to pre-warm DDS discovery.
+    # This ensures the ros2 daemon discovers all camera participants before
+    # we create our subscriber, avoiding SPDP/SEDP race conditions.
     device_info = {"sn_fw": "SN:(unknown)", "net": ""}
-    for sn in serials:
-        for attempt in range(1, 4):
-            print(f"  Querying Device.Info for SN:{sn} … (attempt {attempt}/3)")
-            info = fetch_device_info(sn)
-            summary = info["sn_fw"].lower()
-            if "unavailable" not in summary and "error" not in summary:
-                break
-            if attempt < 3:
-                print(f"  Retrying in 1 s … ({info['sn_fw']})")
-                time.sleep(1)
-        if sn == serial:
-            device_info = info  # Use the primary device for the banner and capture interface.
-        print(f"  Device: {info['sn_fw']}")
-        if not check_stream_network_preconditions(info, sn, check_ufo=debug_mode and sn == serial):
-            print(f"ERROR: pre-stream network check failed for SN:{sn}", file=sys.stderr)
-            return 4
+    if serials:
+        for sn in serials:
+            _MAX_RETRIES = 3
+            for _attempt in range(1, _MAX_RETRIES + 1):
+                print(
+                    f"  Querying Device.Info for SN:{sn} … (attempt {_attempt}/{_MAX_RETRIES})")
+                _info = fetch_device_info(sn)
+                _sn_str = _info["sn_fw"].lower()
+                if "unavailable" not in _sn_str and "error" not in _sn_str:
+                    break
+                if _attempt < _MAX_RETRIES:
+                    print(f"  Retrying in 1 s … ({_info['sn_fw']})")
+                    time.sleep(1)
+            if sn == serial:
+                device_info = _info  # use primary serial's info for banner/NIC
+            print(f"  Device: {_info['sn_fw']}")
+
+    if not check_stream_network_preconditions(device_info, check_ufo=debug_mode):
+        print("ERROR: pre-stream network check failed (MTU mismatch or missing net info)", file=sys.stderr)
+        return 4
 
     # ── optional: start pcap capture (--debug) ────────────────────────────────
     pcap_proc = None
@@ -1311,16 +1307,18 @@ def main():
         pointcloud = is_pointcloud_stream(label, topic)
         string_stream = is_string_stream(label, topic)
         node_name = sanitize(f"d555_viewer_{label}_{uuid.uuid4().hex[:6]}")
-        min_fps = args.min_fps
-        if min_fps is None:
-            min_fps = 0.1 if pointcloud or string_stream else _HW_FPS_OK_THRESHOLD
+        min_fps = 0.1 if (pointcloud or string_stream) else _HW_FPS_OK_THRESHOLD
         st = StreamState(min_fps=min_fps)
         # Determine OD topic for this stream (--od flag, Color or Color/compressed only)
         od_topic = None
         if args.od:
-            match = re.fullmatch(r"/realsense/D555_(\d+)_Color(?:/compressed)?", topic)
-            if match:
-                od_topic = f"/realsense/D555_{match.group(1)}_ObjectDetection"
+            _base = label.split("_")[-1] if "_" in label else label
+            _base_key = _base.lower().replace("/", "")
+            if _base_key in ("color", "compressedcolor", "colorcompressed"):
+                # Infer serial from the image topic path
+                _sn_match = re.search(r"D555_(\d+)", topic)
+                _sn = _sn_match.group(1) if _sn_match else serial
+                od_topic = f"/realsense/D555_{_sn}_ObjectDetection"
         node = Viewer(topic, compressed, pointcloud, string_stream, node_name, st,
                       render_frames=gui_mode, od_topic=od_topic)
         states.append(st)
