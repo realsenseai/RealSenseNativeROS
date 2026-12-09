@@ -29,7 +29,7 @@ host-side processing nodes.
 Usage:
   ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393
   ros2 launch d555_bringup d555_bringup.launch.py serial:=343122300393 \\
-      cam_x:=0.30 cam_z:=0.15 cam_pitch:=-0.2618
+      cam_x:=0.30 cam_z:=0.15 cam_pitch:=0.2618
 """
 
 from launch import LaunchDescription

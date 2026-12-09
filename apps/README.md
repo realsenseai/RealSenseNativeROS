@@ -1,11 +1,11 @@
 # D555 ROS2 Application Suite
 
-Sample applications for the Intel RealSense D555 camera's native ROS2 interface.
+Sample applications for the RealSense D555 camera's native ROS2 interface.
 
 > **Prerequisites:** ROS2 Humble, Jazzy, or Lyrical, Python 3.10+, OpenCV (`pip3 install opencv-python`, or `sudo apt install python3-opencv` on Ubuntu 24.04 and 26.04).
 > The D555 must be connected via Ethernet on the same subnet (default IP: `192.168.11.55`).
-> Set `ROS_DOMAIN_ID` to match the device (e.g., `export ROS_DOMAIN_ID=2`).
-> Fast DDS works on all three distributions; Cyclone DDS also works on Jazzy and Lyrical.
+> Set `ROS_DOMAIN_ID` to match the device. The examples use `2`; the camera's factory default is `0`.
+> Fast DDS and Cyclone DDS both work on all three distributions.
 
 ---
 
@@ -28,7 +28,7 @@ Designed for both interactive viewing and automated CI/regression testing.
 
 ```bash
 source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=2
+export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 cd apps/
 
 # GUI mode — single stream
@@ -54,19 +54,20 @@ ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 2
 python3 show_ros_image.py --serial 343122300393 --stream PointCloud --duration 10
 ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 0
 
-# r58.3 temporal + decimation depth-filter smoke test.
+# Temporal + decimation depth-filter smoke test.
 # Configure filters before starting Depth/AlignedDepth/PointCloud subscribers.
 ros2 param set /D555_343122300393 Depth.filter.Temporal.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Magnitude 2
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
 
-# MinZ mode is exposed as Improved_Close_Range_Depth.Enable.
-# Use it as a separate pre-stream mode, not together with decimation on r58.3.
+# Improved close range depth (MinZ) is a separate pre-stream mode, not combined
+# with decimation. Use .Enable 1 on firmware that lists Enable, or .Mode 1
+# (Downscale) or 2 (High-Res) on firmware that lists Mode.
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
 
 # Device diagnostics JSON topic
 python3 show_ros_image.py --serial 343122300393 --stream Diagnostics --duration 5
@@ -100,7 +101,7 @@ For Jazzy or Lyrical, source that distribution before running the same commands:
 
 ```bash
 source /opt/ros/jazzy/setup.bash   # or /opt/ros/lyrical/setup.bash
-export ROS_DOMAIN_ID=2
+export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 ```
 
 <details>
@@ -143,7 +144,7 @@ export ROS_DOMAIN_ID=2
 - On PASS, log/pcap artifacts are auto-deleted.
 - Before subscribing to a D555, the viewer checks that the host interface MTU matches the camera MTU.
 
-On the tested D555 r58.3 firmware, `AlignedDepth` passed as
+On tested 7.58 firmware, `AlignedDepth` passed as
 `sensor_msgs/msg/Image`, and `Depth_Color_Points` passed as
 `sensor_msgs/msg/PointCloud2` with `x,y,z,rgb` fields after
 `Depth.option.Enable_PointCloud=2`. The PointCloud smoke path uses one
@@ -155,16 +156,16 @@ enabling the depth-cache distance path. The overlay still subscribes to
 `/realsense/<SN>_ObjectDetection` and draws detections when messages contain
 detection boxes.
 
-For r58.3 depth filters, `Depth.filter.Temporal.*` and
+For depth filters, `Depth.filter.Temporal.*` and
 `Depth.filter.Decimation.*` are the tested temporal + decimation path. MinZ is
 not exposed as a literal `MinZ` parameter; use
-`Depth.filter.Improved_Close_Range_Depth.Enable` and keep it separate from
-decimation. Diagnostics are published as `std_msgs/msg/String` JSON on
+`Depth.filter.Improved_Close_Range_Depth.Enable` or `.Mode`, whichever your
+firmware lists, and keep it separate from decimation. Diagnostics are published as `std_msgs/msg/String` JSON on
 `/realsense/<SN>/diagnostics` when subscribed.
 
 Firmware logs are published as `std_msgs/msg/String` JSON on
 `/realsense/<SN>/firmware_log` after `Device.Log_Enable=true` and a subscriber
-is present. On current r58.3 builds, the topic may remain visible in DDS
+is present. On 7.58 firmware, the topic may remain visible in DDS
 discovery after being enabled once, but it does not emit samples after
 `Device.Log_Enable=false`. The stream is event-driven, so a short `FirmwareLog`
 smoke test can fail if no firmware log is emitted during the test window. Keep
@@ -222,7 +223,7 @@ PointCloud2 publisher.
 
 ```bash
 source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=2
+export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 cd apps/
 
 # GUI mode — interactive 3D viewer

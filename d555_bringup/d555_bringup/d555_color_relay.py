@@ -99,7 +99,9 @@ def main(args=None):
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = D555ColorRelay()
     try:
-        rclpy.spin(node)
+        # Return to Python regularly so Ctrl-C is handled while no messages arrive.
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.5)
     except KeyboardInterrupt:
         pass
     finally:
