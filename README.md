@@ -549,7 +549,7 @@ The published topics differ based on the device configuration and active streams
 | `/realsense/<SN>/diagnostics` | `std_msgs/msg/String` | Best Effort | Device diagnostics JSON, published when subscribed |
 | `/realsense/<SN>_<Stream>/camera_info` | `sensor_msgs/msg/CameraInfo` | Best Effort | Camera intrinsics & calibration |
 | `/realsense/<SN>_<Stream>/metadata` | `std_msgs/msg/String` | Best Effort | Per-frame metadata (JSON) |
-| `/realsense/<SN>/tf_static` | `tf2_msgs/msg/TFMessage` | Reliable, Transient Local | Static coordinate transforms |
+| `/realsense/<SN>/tf_static` | `tf2_msgs/msg/TFMessage` | Reliable, Transient Local (Best Effort on older firmware) | Static coordinate transforms |
 
 Where `<SN>` = `D555_<SerialNumber>` (e.g., `D555_343122300393`).
 

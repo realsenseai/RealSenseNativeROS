@@ -18,7 +18,7 @@ import rclpy
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
 from rclpy.qos import (
-    DurabilityPolicy, QoSProfile, qos_profile_sensor_data,
+    DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data,
 )
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
@@ -44,13 +44,19 @@ class D555QosRelay(Node):
             pub = self.create_publisher(msg_type, f'~/{name}_out', 5)
             # Some firmware pads CameraInfo frame IDs on the wire. Republish
             # typed calibration messages so tf2 receives ordinary ROS strings.
+            # Images stay serialized; Publisher.publish() forwards bytes as-is.
             self.create_subscription(
                 msg_type, f'~/{name}_in', pub.publish, qos_profile_sensor_data,
                 raw=msg_type is Image)
 
-        # The device publishes static TF once as Reliable and Transient Local.
-        self._tf_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self._tf_pub = self.create_publisher(TFMessage, '~/tf_out', self._tf_qos)
+        # The device publishes static TF once with Transient Local durability.
+        # Older firmware uses Best Effort, which a Best Effort reader also matches
+        # on current Reliable firmware. Republish it as Reliable for tf2 users.
+        self._tf_in_qos = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.BEST_EFFORT)
+        tf_out_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._tf_pub = self.create_publisher(TFMessage, '~/tf_out', tf_out_qos)
         self._tf_in = self.resolve_topic_name('~/tf_in')
         self._tf_timer = self.create_timer(0.1, self._subscribe_tf)
 
@@ -60,7 +66,7 @@ class D555QosRelay(Node):
         if self.count_publishers(self._tf_in) == 0:
             return
         self.destroy_timer(self._tf_timer)
-        self.create_subscription(TFMessage, self._tf_in, self._relay_tf, self._tf_qos)
+        self.create_subscription(TFMessage, self._tf_in, self._relay_tf, self._tf_in_qos)
 
     def _relay_tf(self, msg):
         # The native tree is rooted at an optical frame and has no body frame.
@@ -89,7 +95,8 @@ class D555QosRelay(Node):
         mount = buffer.lookup_transform(self._camera_frame, root, Time())
         mount.header.stamp = msg.transforms[0].header.stamp
         self._tf_pub.publish(TFMessage(transforms=[*msg.transforms, mount]))
-        self.get_logger().info(f'Published native static TF with {self._camera_frame} -> {root}')
+        self.get_logger().info(
+            f'Published native static TF with {self._camera_frame} -> {root}', once=True)
 
 
 def main(args=None):
