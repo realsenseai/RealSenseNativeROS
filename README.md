@@ -305,7 +305,7 @@ ROS-facing names and tested behavior. Availability is firmware-dependent; use
 | `Depth.filter.Decimation.Toggle` | Integer | Enable/disable decimation filtering |
 | `Depth.filter.Decimation.Magnitude` | Integer | Decimation magnitude |
 | `Depth.filter.Improved_Close_Range_Depth.Enable` | Integer | Enable improved close range depth on r58.3 |
-| `Depth.filter.Improved_Close_Range_Depth.Mode` | Integer | On tested 7.62 firmware, `0` = Off, `1` = Downscale, `2` = High-Res |
+| `Depth.filter.Improved_Close_Range_Depth.Mode` | Integer | Improved close range depth mode on firmware that exposes it: `0` = Off, `1` = Downscale, `2` = High-Res |
 
 Use `ros2 param list /D555_<Serial>` to choose the control exposed by your firmware. Stop depth and IR streaming before changing `Mode`.
 
@@ -494,8 +494,8 @@ you need fresh log activity.
 ### TF from coordinate A to coordinate B
 
 A `geometry_msgs/msg/TransformStamped` carries the pose of `child_frame_id` in
-`header.frame_id`. For the default camera name, the tested 7.62 firmware
-published the following optical-frame tree.
+`header.frame_id`. For the default camera name, current firmware publishes an
+optical-frame tree like the following. It has no `camera_link` body frame.
 
 ```
 camera_infra2_optical_frame
@@ -506,7 +506,11 @@ camera_infra2_optical_frame
 ```
 
 Inspect the frame IDs on your device before configuring a robot mounting
-transform.
+transform. Standard tools such as RViz read `/tf_static`, not the camera's
+namespaced topic. [`d555_bringup`](d555_bringup/README.md) republishes the
+camera tree on `/tf_static` and attaches `camera_link` at the depth origin with
+ROS body axes, so a `base_link` → `camera_link` mounting transform reaches every
+camera frame.
 
 ```bash
 ros2 topic echo /realsense/D555_343122300393/tf_static \
@@ -543,8 +547,8 @@ The published topics differ based on the device configuration and active streams
 
 Where `<SN>` = `D555_<SerialNumber>` (e.g., `D555_343122300393`).
 
-These parameters enable additional streams. On tested 7.62 firmware, the
-PointCloud2 writer can be visible in discovery before point-cloud output is enabled.
+These parameters enable additional streams. On some firmware versions, the
+PointCloud2 writer is visible in discovery before point-cloud output is enabled.
 
 | Topic | Type | Enable Parameter |
 |:------|:-----|:-----------------|
@@ -588,12 +592,12 @@ ros2 topic echo /realsense/D555_343122300393_Depth/camera_info --once
 
 The D555 publishes per-stream metadata containing hardware-level frame information in JSON format.
 
-> **Firmware behavior change:** Native JSON metadata is the default on tested 7.58 and 7.62 firmware. Releases before 7.58 published both formats.
+> **Firmware behavior change:** Native JSON metadata is the default on firmware 7.58 and later. Releases before 7.58 published both formats.
 
 **Topic variants:**
 
 1. **Standard** (`metadata`): Uses `std_msgs/msg/String` — works with any ROS2 installation. Published on all firmware versions.
-2. **Legacy** (`metadata_legacy`): Uses `realsense2_camera_msgs/msg/Metadata` with a ROS header and `json_data`. The tested 7.62 firmware exposes `Device.Legacy_Metadata` as a compatibility control and defaults it to `false`.
+2. **Legacy** (`metadata_legacy`): Uses `realsense2_camera_msgs/msg/Metadata` with a ROS header and `json_data`. Newer firmware exposes `Device.Legacy_Metadata` as a compatibility control that defaults to `false`.
 
 **Available metadata topics per stream:**
 ```

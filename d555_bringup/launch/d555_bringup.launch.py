@@ -18,8 +18,9 @@ D555 Bringup Launch File
 Launches host-side companion nodes for the RealSense D555 camera:
   1. static_transform_publisher — base_link → camera_link mounting TF
   2. d555_color_relay — YUV422/NV12 → RGB8 color conversion
-  3. register_node (optional) — host-side depth-to-color alignment
-  4. point_cloud_xyzrgb_node (optional) — PointCloud2 generation
+  3. d555_qos_relay — native static TF on /tf_static, depth relay when needed
+  4. register_node (optional) — host-side depth-to-color alignment
+  5. point_cloud_xyzrgb_node (optional) — PointCloud2 generation
 
 The D555 camera itself boots autonomously and publishes ROS2 topics over
 DDS/Ethernet. This launch file does NOT start the camera — it only starts
@@ -129,55 +130,58 @@ def _launch_setup(context):
     aligned_depth = f'/{camera_name}/aligned_depth/image_raw'
     aligned_info = f'/{camera_name}/aligned_depth/camera_info'
     native_depth = f'/{camera_name}/native_depth'
-    if host_align or use_device_align or enable_pointcloud:
-        if use_device_align:
-            depth_source = f'{device_prefix}_Aligned_Depth_To_Color'
-            depth_topic, depth_info = aligned_depth, aligned_info
-        else:
-            depth_source = f'{device_prefix}_Depth'
-            depth_topic = f'{native_depth}/image_raw'
-            depth_info = f'{native_depth}/camera_info'
+    relay_depth = host_align or use_device_align or enable_pointcloud
+    if use_device_align:
+        depth_source = f'{device_prefix}_Aligned_Depth_To_Color'
+        depth_topic, depth_info = aligned_depth, aligned_info
+    else:
+        depth_source = f'{device_prefix}_Depth'
+        depth_topic = f'{native_depth}/image_raw'
+        depth_info = f'{native_depth}/camera_info'
 
-        # Humble's depth_image_proc requires Reliable for several inputs.
+    # ── 3. QoS relay: native static TF, plus depth and calibration when needed ──
+    # Humble's depth_image_proc requires Reliable for several inputs.
+    nodes.append(Node(
+        package='d555_bringup',
+        executable='d555_qos_relay',
+        namespace=camera_name,
+        remappings=[
+            ('~/depth_in', depth_source),
+            ('~/depth_info_in', f'{depth_source}/camera_info'),
+            ('~/depth_out', depth_topic),
+            ('~/depth_info_out', depth_info),
+            ('~/color_info_in', f'{device_prefix}_Color/camera_info'),
+            ('~/color_info_out', color_info),
+            ('~/tf_in', f'{device_prefix}/tf_static'),
+            ('~/tf_out', '/tf_static'),
+        ],
+        parameters=[{
+            'camera_frame': camera_frame,
+            'depth_frame': f'{camera_name}_depth_optical_frame',
+            'relay_depth': relay_depth,
+            'relay_color_info': host_align,
+        }],
+    ))
+
+    # ── 4. Depth alignment + point cloud ──
+    if host_align:
         nodes.append(Node(
-            package='d555_bringup',
-            executable='d555_qos_relay',
+            package='depth_image_proc',
+            executable='register_node',
+            name='register_node',
             namespace=camera_name,
             remappings=[
-                ('~/depth_in', depth_source),
-                ('~/depth_info_in', f'{depth_source}/camera_info'),
-                ('~/depth_out', depth_topic),
-                ('~/depth_info_out', depth_info),
-                ('~/color_info_in', f'{device_prefix}_Color/camera_info'),
-                ('~/color_info_out', color_info),
-                ('~/tf_in', f'{device_prefix}/tf_static'),
-                ('~/tf_out', f'{native_depth}/tf_static'),
+                ('depth/image_rect', depth_topic),
+                ('depth/camera_info', depth_info),
+                ('rgb/camera_info', color_info),
+                ('depth_registered/image_rect', aligned_depth),
+                ('depth_registered/camera_info', aligned_info),
             ],
-            parameters=[{
-                'relay_color_info': host_align,
-                'relay_tf': host_align,
-            }],
         ))
+        depth_topic, depth_info = aligned_depth, aligned_info
 
-        if host_align:
-            nodes.append(Node(
-                package='depth_image_proc',
-                executable='register_node',
-                name='register_node',
-                namespace=camera_name,
-                remappings=[
-                    ('depth/image_rect', depth_topic),
-                    ('depth/camera_info', depth_info),
-                    ('rgb/camera_info', color_info),
-                    ('depth_registered/image_rect', aligned_depth),
-                    ('depth_registered/camera_info', aligned_info),
-                    ('/tf_static', f'{native_depth}/tf_static'),
-                ],
-            ))
-            depth_topic, depth_info = aligned_depth, aligned_info
-
-        if enable_pointcloud:
-            nodes.append(_make_pc_node(camera_name, depth_topic, depth_info, pointcloud_type))
+    if enable_pointcloud:
+        nodes.append(_make_pc_node(camera_name, depth_topic, depth_info, pointcloud_type))
 
     return nodes
 
@@ -199,7 +203,7 @@ def generate_launch_description():
             description='Parent frame for the camera'),
         DeclareLaunchArgument(
             'camera_frame', default_value='camera_link',
-            description='Camera root frame'),
+            description='Camera body frame at the depth origin (REP-103 axes)'),
         DeclareLaunchArgument(
             'cam_x', default_value='0.0',
             description='Mounting X translation (meters)'),

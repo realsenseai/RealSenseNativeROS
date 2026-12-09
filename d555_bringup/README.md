@@ -88,7 +88,7 @@ the scale assumed by `depth_image_proc`.
 |------|---------|-------------|
 | `static_transform_publisher` | `tf2_ros` | Publishes `base_link` → `camera_link` static TF with configurable 6-DOF pose |
 | `d555_color_relay` | `d555_bringup` | Converts YUV422/NV12 color images to RGB8 (saves Ethernet bandwidth — 2 bytes/pixel vs 3) |
-| `d555_qos_relay` | `d555_bringup` | Forwards Best Effort depth and calibration to the Reliable inputs of `depth_image_proc` |
+| `d555_qos_relay` | `d555_bringup` | Republishes the camera's static TF on `/tf_static` with `camera_link` attached, and forwards Best Effort depth and calibration to the Reliable inputs of `depth_image_proc` |
 | `register_node` | `depth_image_proc` | Host-side depth-to-color alignment (Mode A only) |
 | `point_cloud_xyzrgb_node` | `depth_image_proc` | Generates `PointCloud2` from aligned depth + RGB |
 
@@ -97,9 +97,9 @@ the scale assumed by `depth_image_proc`.
 | Argument | Default | Description |
 |----------|---------|-------------|
 | `serial` | *(required)* | D555 camera serial number |
-| `camera_name` | `camera` | ROS namespace and TF prefix |
+| `camera_name` | `camera` | ROS namespace and TF prefix; must match the camera's `Device.Camera_Name` |
 | `base_frame` | `base_link` | Parent TF frame |
-| `camera_frame` | `camera_link` | Camera TF frame |
+| `camera_frame` | `camera_link` | Camera body frame, attached at the depth origin with ROS body axes |
 | `cam_x` / `cam_y` / `cam_z` | `0.0` | Mounting translation in meters |
 | `cam_roll` / `cam_pitch` / `cam_yaw` | `0.0` | Mounting rotation in radians |
 | `enable_color_relay` | `true` | Launch the YUV → RGB8 color relay |
@@ -118,8 +118,8 @@ D555 Color ──► d555_color_relay ──► /camera/color/image_raw ──�
 ```
 
 The host runs `depth_image_proc/register_node` to align the raw depth image
-to the color camera's coordinate frame using its intrinsics and the native
-camera's namespaced static transforms.
+to the color camera's coordinate frame using its intrinsics and the camera's
+static transforms.
 
 ### Mode B — Device-side alignment (`use_device_align:=true`)
 
@@ -163,7 +163,7 @@ you want a realsense-ros-compatible topic generated on the host.
 | `/camera/aligned_depth/camera_info` | Calibration for the aligned depth image |
 | `/camera/points2` | Computed by `point_cloud_xyzrgb_node` or `point_cloud_xyz_node` on the host |
 | `/realsense/D555_<serial>_Depth_Color_Points` | Native firmware publisher, gated by `Depth.option.Enable_PointCloud` |
-| `/tf_static` | `base_link` → `camera_link` from launch args |
+| `/tf_static` | `base_link` → `camera_link` from launch args, `camera_link` → camera root frame, and the camera's frames from `/realsense/D555_<serial>/tf_static` |
 
 ## License
 
