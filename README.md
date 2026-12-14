@@ -66,7 +66,7 @@ The RealSense D555 camera includes a **native ROS2 interface** implemented direc
 | **TF / Extrinsics** | ✅ Published (`/tf`, `/tf_static`) | ✅ Published (`/realsense/<SN>/tf_static`) |
 | **Metadata** | ✅ `realsense2_camera_msgs/msg/Metadata` | ✅ `std_msgs/msg/String` (JSON) by default on current firmware |
 | **Point Cloud** | ✅ Host-generated | ✅ Native PointCloud2 publisher, gated by `Depth.option.Enable_PointCloud` |
-| **ROS Version** | Humble, Jazzy, Kilted, Rolling | Humble and Jazzy with Fast DDS or Cyclone DDS; see the minimum firmware under Prerequisites |
+| **ROS Version** | Humble, Jazzy, Kilted, Rolling | Humble and Jazzy with Fast DDS or Cyclone DDS; see Prerequisites for firmware versions |
 
 <hr>
 
@@ -78,12 +78,18 @@ The RealSense D555 camera includes a **native ROS2 interface** implemented direc
 - **ROS2, DDS, and firmware:** Use a combination from the table below.
 - **MTU:** The host interface MTU must match the camera MTU. The camera's factory default is 9000, which requires jumbo frames on the host and on every switch along the path. `ros2 param describe /D555_<Serial> Device.Info` reports the active value as `mtu`.
 
-| ROS 2 | Ubuntu | Middleware | Minimum firmware |
+| ROS 2 | Ubuntu | Middleware | Expected minimum firmware |
 |:------|:-------|:-----------|:-----------------|
-| Humble | 22.04 | Fast DDS (`rmw_fastrtps_cpp`) | 7.58 |
-| Humble | 22.04 | Cyclone DDS (`rmw_cyclonedds_cpp`) | 7.60 |
-| Jazzy | 24.04 | Cyclone DDS (`rmw_cyclonedds_cpp`) | 7.58 |
-| Jazzy | 24.04 | Fast DDS (`rmw_fastrtps_cpp`) | 7.60 |
+| Humble | 22.04 | Fast DDS (`rmw_fastrtps_cpp`) | 7.58.38066.8032 |
+| Humble | 22.04 | Cyclone DDS (`rmw_cyclonedds_cpp`) | 7.58.46386.16468 |
+| Jazzy | 24.04 | Cyclone DDS (`rmw_cyclonedds_cpp`) | 7.58.38448.10612 |
+| Jazzy | 24.04 | Fast DDS (`rmw_fastrtps_cpp`) | 7.58.46386.16468 |
+
+These estimates cover ROS discovery in the [D555 early-access builds](https://dev.realsenseai.com/docs/firmware-early-access-release-d500/)
+starting with 7.58. They are based on firmware changes. The four combinations
+were tested on development firmware only. Starting with 7.58.46386.16468, the
+camera reads the ROS graph format directly, so either middleware can be used
+with each distribution. Use only one distribution per domain at a time.
 
 ### Step 1: Install a ROS2 Distribution
 
@@ -95,21 +101,19 @@ Follow the official installation guide for your platform:
 Fast DDS is the default middleware on both distributions:
 
 ```bash
-source /opt/ros/<distro>/setup.bash   # humble or jazzy
+distro=humble  # Use jazzy on Ubuntu 24.04
+source "/opt/ros/$distro/setup.bash"
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 ```
 
 To use Cyclone DDS instead:
 
 ```bash
-sudo apt install ros-<distro>-rmw-cyclonedds-cpp
-source /opt/ros/<distro>/setup.bash
+distro=humble  # Use jazzy on Ubuntu 24.04
+sudo apt install "ros-${distro}-rmw-cyclonedds-cpp"
+source "/opt/ros/$distro/setup.bash"
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ```
-
-On firmware 7.58, use Fast DDS on Humble and Cyclone DDS on Jazzy. Fast DDS can
-intermittently miss the camera on Jazzy with that firmware; update to 7.60 or
-later (Step 1.5) to use either middleware.
 
 ### Step 1.5: Update Device Firmware
 
@@ -129,7 +133,8 @@ For the best experience, ensure your D555 is running the latest firmware:
    ```
 4. Set the `ROS_DOMAIN_ID` to match the device's configured domain (factory default `0`).
    Examples in this repository use other values, such as `2`; replace them with
-   your camera's domain, reported as `domain` in `Device.Info`.
+   your camera's domain. Look for `domain_id` in the full description from
+   `ros2 param describe /D555_343122300393 Device.Info` once connected.
    ```bash
    export ROS_DOMAIN_ID=0
    ```
@@ -302,9 +307,9 @@ Most parameters follow the format: `<Sensor>.<Group>.<Name>`. Depth filters use
 
 #### Depth Filter Parameters
 
-The following names describe the native ROS depth-filter parameters on 7.58
-and later firmware. Availability is firmware-dependent; use
-`ros2 param list /D555_<Serial>` as the source of truth.
+Native ROS temporal and decimation controls and improved close range depth
+(`Enable`) first appear in 7.58.40209.12058. Check the available controls with
+`ros2 param list /D555_343122300393`.
 
 | Parameter | Type | Description |
 |:----------|:-----|:------------|
@@ -412,18 +417,19 @@ ros2 param get /D555_343122300393 Depth.filter.Temporal.Toggle
 # Enable the validated temporal + decimation depth-filter combination.
 # Configure graph-selection filters before starting Depth/AlignedDepth/PointCloud subscribers.
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 1
-ros2 param set /D555_343122300393 Depth.filter.Decimation.Magnitude 2
+ros2 param get /D555_343122300393 Depth.filter.Decimation.Magnitude
 python3 apps/show_ros_image.py \
   --serial 343122300393 --stream Depth --duration 10
 
-# Improved close range depth (MinZ) is a separate pre-stream mode; do not
-# combine it with decimation. Use .Enable 1 on firmware that lists Enable, or
-# .Mode 1 (Downscale) or 2 (High-Res) on firmware that lists Mode.
+# Configure improved close range depth (MinZ) separately from decimation.
+# If the device lists Mode instead of Enable, substitute Mode in both commands
+# below (0 = Off, 1 = Downscale, 2 = High-Res).
+ros2 param list /D555_343122300393 | grep Improved_Close_Range_Depth
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
 python3 apps/show_ros_image.py \
   --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
 
 # Enable on-device aligned depth
 ros2 param set /D555_343122300393 Depth.option.Align_Depth 1
@@ -727,8 +733,8 @@ The device exposes the following services under the namespace `/<DeviceModel>_<S
   ros2 param get /D555_343122300393 Device.Info
   ros2 param describe /D555_343122300393 Device.Info
   ```
-  `param get` returns compact JSON that fits the ROS parameter string response.
-  `param describe` provides the full JSON device description.
+  `param get` returns compact JSON with the domain in `domain`.
+  `param describe` provides the full JSON description with the domain in `domain_id`.
 
 #### Help
 - **Service name:** `help`
@@ -862,7 +868,7 @@ can confirm this by checking message timestamps:
 
 ```bash
 ros2 topic echo --qos-reliability best_effort \
-  /realsense/D555_<Serial>_Depth --field header.stamp
+  /realsense/D555_343122300393_Depth --field header.stamp
 ```
 
 If the header timestamp increments by about 33.3 ms but `ros2 topic echo`
@@ -875,9 +881,9 @@ DDS data fragments. This reduces Ethernet/DDS microbursts without changing the
 stream profile:
 
 ```bash
-ros2 param set /D555_<Serial> Device.Transmission_Delay 36
-ros2 topic hz /realsense/D555_<Serial>_Depth
-ros2 topic hz /realsense/D555_<Serial>_Color/compressed
+ros2 param set /D555_343122300393 Device.Transmission_Delay 36
+ros2 topic hz /realsense/D555_343122300393_Depth
+ros2 topic hz /realsense/D555_343122300393_Color/compressed
 ```
 
 On tested 7.58 firmware, `Device.Transmission_Delay=36` restored
@@ -918,8 +924,9 @@ multiple large streams still report dropped samples.
   ros2 daemon stop
 
   # Inspect the host interface and verify network connectivity
-  ip route get <device_ip>
-  ping <device_ip>
+  device_ip=192.168.11.55  # Replace with the current camera IP
+  ip route get "$device_ip"
+  ping "$device_ip"
   ```
 
 ### Service call times out
@@ -945,9 +952,9 @@ multiple large streams still report dropped samples.
   JPEG-compressed color.
 - **Fix:** Enable DDS bulk-fragment pacing:
   ```bash
-  ros2 param set /D555_<Serial> Device.Transmission_Delay 36
-  ros2 topic hz /realsense/D555_<Serial>_Depth
-  ros2 topic hz /realsense/D555_<Serial>_Color/compressed
+  ros2 param set /D555_343122300393 Device.Transmission_Delay 36
+  ros2 topic hz /realsense/D555_343122300393_Depth
+  ros2 topic hz /realsense/D555_343122300393_Color/compressed
   ```
 - **Verification:** If `ros2 topic echo --field header.stamp` shows 33.3 ms
   timestamp intervals but also prints `A message was lost!!!`, this is receive
@@ -960,11 +967,15 @@ multiple large streams still report dropped samples.
 ### Factory Reset / USB Recovery
 If the device becomes unreachable due to a faulty network configuration, you can recover it via USB:
 1. Connect the D555 to the host PC using a USB cable.
-2. Reset the network settings to their factory values with the librealsense configuration tool:
+2. Enter your camera's serial number and check the factory network values.
    ```bash
-   rs-dds-config --serial-number <Serial> --factory-reset
+   read -r -p "D555 serial number? " serial
+   rs-dds-config --serial-number "${serial:?Enter the camera serial number}" --golden
    ```
-3. This restores the factory network configuration: IP `192.168.11.55`, subnet mask `255.255.255.0`, domain `0`, and MTU 9000. Run `rs-dds-config --serial-number <Serial> --golden` first to view those values.
+3. In the same shell, restore the factory network settings (IP `192.168.11.55`, subnet mask `255.255.255.0`, domain `0`, MTU 9000).
+   ```bash
+   rs-dds-config --serial-number "${serial:?Enter the camera serial number}" --factory-reset
+   ```
 4. Reconnect via Ethernet and reconfigure as needed.
 
 > **Note:** USB connectivity is intended for recovery and firmware updates only. Normal operation uses Ethernet.
