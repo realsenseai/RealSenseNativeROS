@@ -31,8 +31,6 @@ class D555QosRelay(Node):
     def __init__(self):
         super().__init__('d555_qos_relay')
         self._camera_frame = self.declare_parameter('camera_frame', 'camera_link').value
-        self._depth_frame = self.declare_parameter(
-            'depth_frame', 'camera_depth_optical_frame').value
 
         endpoints = []
         if self.declare_parameter('relay_depth', True).value:
@@ -73,16 +71,24 @@ class D555QosRelay(Node):
         # Attach camera_frame at the depth origin with REP-103 body axes so the
         # mounting transform reaches every native frame.
         parents = {t.header.frame_id for t in msg.transforms}
-        roots = parents - {t.child_frame_id for t in msg.transforms}
+        children = {t.child_frame_id for t in msg.transforms}
+        roots = parents - children
         if len(roots) != 1:
             self.get_logger().error(f'Expected one native TF root, got {sorted(roots)}')
+            return
+
+        # Device.Camera_Name determines the optical frame IDs independently
+        # of the host namespace, even when depth streaming is disabled.
+        depth_frames = [f for f in parents | children if f.endswith('_depth_optical_frame')]
+        if len(depth_frames) != 1:
+            self.get_logger().error(f'Expected one native depth optical frame, got {depth_frames}')
             return
 
         buffer = Buffer()
         for transform in msg.transforms:
             buffer.set_transform_static(transform, 'd555')
         body = TransformStamped()
-        body.header.frame_id = self._depth_frame
+        body.header.frame_id = depth_frames[0]
         body.child_frame_id = self._camera_frame
         # Pose of the body frame in the optical frame: inverse of RPY(-pi/2, 0, -pi/2).
         body.transform.rotation.x = 0.5

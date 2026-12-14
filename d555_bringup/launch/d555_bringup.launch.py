@@ -159,7 +159,6 @@ def _launch_setup(context):
         ],
         parameters=[{
             'camera_frame': camera_frame,
-            'depth_frame': f'{camera_name}_depth_optical_frame',
             'relay_depth': relay_depth,
             'relay_color_info': host_align or xyzrgb,
         }],
@@ -199,7 +198,7 @@ def generate_launch_description():
         # Camera naming
         DeclareLaunchArgument(
             'camera_name', default_value='camera',
-            description='Camera namespace and TF prefix'),
+            description='Host ROS namespace for the companion nodes and topics'),
 
         # TF mounting transform
         DeclareLaunchArgument(
