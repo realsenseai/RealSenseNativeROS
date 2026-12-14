@@ -24,6 +24,20 @@ Designed for both interactive viewing and automated CI/regression testing.
 - **Object detection overlay:** `--od` flag draws bounding boxes and distance values from the OD topic when ObjectDetection publishes output.
 - **Debug pcap capture:** `--debug` starts a tshark capture for offline DDS analysis.
 
+### Firmware for the viewer examples
+
+Minimum [D555 early-access firmware](https://dev.realsenseai.com/docs/firmware-early-access-release-d500/)
+by feature, based on the controls exposed by each build. Also check the ROS 2
+and middleware requirements in the main README.
+
+| Feature | Minimum firmware |
+|---------|------------------|
+| On-device alignment, XYZ point cloud (`Enable_PointCloud=1`), diagnostics and firmware log topics | 7.58.38448.10612 |
+| XYZRGB point cloud (`Enable_PointCloud=2`), object distance and `Log_Level` bitmask | 7.58.40209.12058 |
+| Temporal and decimation filters, improved close range depth (`Enable`) | 7.58.40209.12058 |
+
+`--topic` and `--min-fps` run on the host and require no firmware update.
+
 ### Usage
 
 ```bash
@@ -54,20 +68,21 @@ ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 2
 python3 show_ros_image.py --serial 343122300393 --stream PointCloud --duration 10
 ros2 param set /D555_343122300393 Depth.option.Enable_PointCloud 0
 
-# Temporal + decimation depth-filter smoke test.
+# Temporal + decimation depth-filter smoke test (firmware 7.58.40209.12058 or later).
 # Configure filters before starting Depth/AlignedDepth/PointCloud subscribers.
 ros2 param set /D555_343122300393 Depth.filter.Temporal.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 1
-ros2 param set /D555_343122300393 Depth.filter.Decimation.Magnitude 2
+ros2 param get /D555_343122300393 Depth.filter.Decimation.Magnitude
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
 
-# Improved close range depth (MinZ) is a separate pre-stream mode, not combined
-# with decimation. Use .Enable 1 on firmware that lists Enable, or .Mode 1
-# (Downscale) or 2 (High-Res) on firmware that lists Mode.
+# Configure improved close range depth (MinZ) separately from decimation.
+# If the device lists Mode instead of Enable, substitute Mode in both commands
+# below (0 = Off, 1 = Downscale, 2 = High-Res).
+ros2 param list /D555_343122300393 | grep Improved_Close_Range_Depth
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
 
 # Device diagnostics JSON topic
 python3 show_ros_image.py --serial 343122300393 --stream Diagnostics --duration 5
@@ -125,7 +140,7 @@ export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 |--------|---------|-------------|
 | `--serial` | auto-detect | D555 serial number(s), comma-separated for multi-camera |
 | `--stream` | `Depth` | Stream name(s), `+` or `,` separated |
-| `--topic` | unset | Subscribe to one full topic path and infer the serial from a native D555 path |
+| `--topic` | unset | Discover the publisher type for one full topic path and infer the serial from a native D555 path |
 | `--min-fps` | 29.5 for images, 0.1 for point clouds and strings | Override the minimum received rate for every selected stream |
 | `--gui` | off (headless) | Enable tiled GUI window |
 | `--duration` | 0 (infinite) | Auto-exit after N seconds |
@@ -135,9 +150,14 @@ export ROS_DOMAIN_ID=2   # example; use your camera's domain (factory default 0)
 | `--sub-width` | 640 | Width of each stream sub-figure (pixels) |
 | `--sub-height` | 400 | Height of each stream sub-figure (pixels) |
 
+For `--topic`, start the publisher first. The viewer waits up to five seconds to
+discover a publisher and accepts a single message type per topic. Supported
+types are `sensor_msgs/msg/Image`, `sensor_msgs/msg/CompressedImage`,
+`sensor_msgs/msg/PointCloud2` and `std_msgs/msg/String`.
+
 ### Pass/Fail Criteria (Headless)
 
-- **PASS:** Image streams require at least one frame and a received rate of at least 29.5 FPS by default. Set `--min-fps` for other profiles.
+- **PASS:** Raw and compressed images must arrive within the final two seconds and meet the rate threshold (29.5 FPS by default). Set `--min-fps` for other profiles.
 - **PointCloud2 PASS:** PointCloud2 smoke tests require at least one sample and HW FPS >= 0.1. The app keeps hidden Depth + Color guard subscribers active for PointCloud streams.
 - **String Topic PASS:** Diagnostics and FirmwareLog smoke tests require at least one sample and HW FPS >= 0.1.
 - **FAIL:** Otherwise. Log and pcap (if `--debug`) are preserved for analysis.
@@ -193,7 +213,7 @@ Exit: `q` or close window (GUI), `Ctrl-C` or `--duration` timeout (headless).
 |---------|---------|
 | `rclpy` | Included with ROS2 Humble/Jazzy |
 | `opencv-python` | `pip3 install opencv-python` |
-| `cv_bridge` | `sudo apt install ros-<distro>-cv-bridge` |
+| `cv_bridge` | `sudo apt install "ros-${ROS_DISTRO}-cv-bridge"` |
 | `numpy` | `pip3 install numpy` |
 | `tshark` (optional, `--debug`) | `sudo apt install tshark` |
 
