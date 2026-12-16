@@ -462,17 +462,17 @@ def resolve_stream_name(name: str) -> str:
 # ── Hardware FPS Measurement & Performance Isolation ────────────────────────────
 #
 # 【Measurement Algorithm】Sliding-window timestamp method:
-#   Each frame arrival is recorded as time.time() in the ROS callback, stored in deque.
+#   Each frame arrival is recorded as time.monotonic() in the ROS callback, stored in deque.
 #   Timestamps older than the window are evicted. FPS is estimated as:
 #     hw_fps = (window_frame_count - 1) / (newest_ts - oldest_ts)
-#   Window length _HW_FPS_WINDOW = 2.0s contains ~60 samples at 30fps,
-#   statistical error < 1%, sufficient to reflect true frame rate.
+#   Live status uses the last two seconds. The final image result uses all
+#   callbacks since the first frame so the last window cannot decide the run.
 #
 # 【Accuracy Guarantees】
 #   • Timestamps captured at callback entry (not imshow), reflecting actual DDS delivery.
 #   • Sliding window smooths short-term jitter; 2s window balances response & stability.
 #   • No dependency on frame sequence numbers (fid), avoiding reorder/retransmit errors.
-#   • Potential error sources: Python GIL + time.time() precision (~1µs on Linux, adequate);
+#   • Potential error sources: Python GIL and scheduling jitter;
 #     if DDS QoS drops frames (BEST_EFFORT), hw_fps naturally decreases, reflecting reality.
 #
 # 【Decoupled from Display — No RX Performance Impact】
@@ -504,7 +504,7 @@ class StreamState:
     """Thread-safe state shared between ROS callback and the UI thread."""
 
     __slots__ = ("lock", "latest", "count", "fmt", "meta", "min_fps",
-                 "hw_fps", "_fps_buf", "last_cb_time",
+                 "hw_fps", "_fps_buf", "first_cb_time", "last_cb_time",
                  "last_show", "dis_fps", "_dis_count", "_dis_t",
                  "closed", "od_detections", "od_count")
 
@@ -517,12 +517,13 @@ class StreamState:
         self.min_fps = float(min_fps)
         self.hw_fps = 0.0
         self._fps_buf = collections.deque()   # timestamps of received frames
-        self.last_cb_time = None   # wall-clock time of most recent callback
+        self.first_cb_time = None
+        self.last_cb_time = None
         # display-fps bookkeeping
         self.last_show = 0.0
         self.dis_fps = 0.0
         self._dis_count = 0
-        self._dis_t = time.time()
+        self._dis_t = time.monotonic()
         # set True when the window is closed by user (X button)
         self.closed = False
         # Object detection overlay data (populated when --od is used)
@@ -535,7 +536,7 @@ class StreamState:
         Called inside the ROS callback (spin thread), holding self.lock.
 
         Algorithm — sliding-window timestamp method:
-          • Append current wall-clock time to _fps_buf (a deque).
+          • Append current monotonic time to _fps_buf (a deque).
           • Evict entries older than _HW_FPS_WINDOW seconds (O(1) amortised).
           • Estimate FPS as (N-1) / (t_last - t_first) where N = window size.
             Using N-1 intervals rather than N avoids fence-post over-counting.
@@ -548,7 +549,9 @@ class StreamState:
           • Lock hold time is O(window evictions) ~ a few µs at 30 fps,
             negligible compared to DDS/network inter-frame gap (~33 ms).
         """
-        now = time.time()
+        now = time.monotonic()
+        if self.first_cb_time is None:
+            self.first_cb_time = now
         self.last_cb_time = now
         self._fps_buf.append(now)
         # Evict samples outside the sliding window
@@ -557,23 +560,36 @@ class StreamState:
             self._fps_buf.popleft()
         n = len(self._fps_buf)
         # Need ≥2 timestamps to compute an interval
-        if n > 1:
+        if n > 1 and now > self._fps_buf[0]:
             self.hw_fps = (n - 1) / (self._fps_buf[-1] - self._fps_buf[0])
         else:
             self.hw_fps = 0.0
         self.count += 1
 
-    def status(self, now: float) -> str:
+    def image_result_fps(self, end_time: float) -> float:
+        """Score all received images, excluding discovery and teardown."""
+        if self.count < 2 or self.last_cb_time <= self.first_cb_time:
+            return 0.0
+        elapsed = self.last_cb_time - self.first_cb_time
+        fps = (self.count - 1) / elapsed
+        # Count silence at the end, allowing one normal frame interval.
+        if end_time > self.last_cb_time:
+            fps = min(fps, self.count / (end_time - self.first_cb_time))
+        return fps
+
+    def status(self, now: float, fps=None) -> str:
         if self.last_cb_time is None:
             return "NO_CB"
         if now - self.last_cb_time > _HW_FPS_WINDOW:
             return "STALE"
-        return "LOW_FPS" if self.hw_fps < self.min_fps else "LIVE"
+        if fps is None:
+            fps = self.hw_fps
+        return "LOW_FPS" if fps < self.min_fps else "LIVE"
 
     def record_display_frame(self):
         """Call each time a frame is actually rendered to screen."""
         self._dis_count += 1
-        now = time.time()
+        now = time.monotonic()
         dt = now - self._dis_t
         if dt >= 1.0:
             self.dis_fps = self._dis_count / dt
@@ -1018,7 +1034,7 @@ def build_combined_frame(
             dis_fps = st.dis_fps
             fmt = st.fmt
             total_count = st.count
-            stream_status = st.status(time.time())
+            stream_status = st.status(time.monotonic())
             od_dets = list(st.od_detections)  # snapshot OD detections
             od_cnt = st.od_count
 
@@ -1375,11 +1391,11 @@ def main():
     except OSError as e:
         print(f"[WARN] Cannot open log file {log_path}: {e}")
         sys.exit(1)
-    start_wall = time.time()
+    start_time = time.monotonic()
 
     def _log(msg: str):
         """Write a line to both stdout and the log file."""
-        elapsed = time.time() - start_wall
+        elapsed = time.monotonic() - start_time
         line = f"[{elapsed:8.2f}s] {msg}"
         print(line)
         log_fh.write(line + "\n")
@@ -1420,10 +1436,10 @@ def main():
 
     try:
         while True:
-            now = time.time()
+            now = time.monotonic()
 
             # ── duration timeout ──────────────────────────────────────────────
-            if duration > 0 and (now - start_wall) >= duration:
+            if duration > 0 and (now - start_time) >= duration:
                 _log(f"Duration {duration}s reached – exiting.")
                 break
 
@@ -1484,7 +1500,7 @@ def main():
     except KeyboardInterrupt:  # fallback for environments that bypass signal handler
         _log("Ctrl-C – stopping.")
     finally:
-        end_time = time.time()
+        end_time = time.monotonic()
         teardown_all()
         # ── stop pcap if still running ────────────────────────────────────────
         if pcap_proc and pcap_proc.poll() is None:
@@ -1509,12 +1525,14 @@ def main():
             # Images must still be live at measurement end. Point clouds and
             # event-driven text retain their sample/rate smoke-test criteria.
             if msg_type in (Image, CompressedImage):
-                ok = st.status(end_time) == "LIVE"
+                fps = st.image_result_fps(end_time)
+                ok = st.status(end_time, fps) == "LIVE"
             else:
-                ok = st.count > 0 and st.hw_fps >= st.min_fps
+                fps = st.hw_fps
+                ok = st.count > 0 and fps >= st.min_fps
             status = "PASS" if ok else "FAIL"
             _log(f"  RESULT  {label:16s}  {status}  "
-                 f"HW:{st.hw_fps:.1f}fps  min:{st.min_fps:.1f}fps  cnt:{st.count}")
+                 f"HW:{fps:.1f}fps  min:{st.min_fps:.1f}fps  cnt:{st.count}")
             if not ok:
                 all_ok = False
                 exit_code = 1
