@@ -31,6 +31,7 @@ Supported input encodings:
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge
 import cv2
@@ -94,15 +95,19 @@ class D555ColorRelay(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Keep the context valid until callbacks stop; Ctrl-C raises KeyboardInterrupt.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = D555ColorRelay()
     try:
-        rclpy.spin(node)
+        # Return to Python regularly so Ctrl-C is handled while no messages arrive.
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.5)
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
