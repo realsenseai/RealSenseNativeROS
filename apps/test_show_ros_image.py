@@ -8,6 +8,11 @@ from show_ros_image import StreamState, _make_file_tag
 
 
 class FileTagTest(unittest.TestCase):
+    def test_concurrent_runs_have_distinct_tags(self):
+        with patch("show_ros_image.time.strftime", return_value="20261216_120000"):
+            self.assertNotEqual(_make_file_tag("topic", "image"),
+                                _make_file_tag("topic", "image"))
+
     def test_compressed_alias_stays_in_one_filename(self):
         tag = _make_file_tag("555001", "Depth+color/compressed,IR1")
         self.assertTrue(tag.startswith("ros2-555001-Depth_color_compressed_IR1-image-"), tag)
@@ -21,7 +26,12 @@ def stream(times, minimum=29.5):
     return state
 
 
-class ImageRateTest(unittest.TestCase):
+class StreamRateTest(unittest.TestCase):
+    def test_slow_non_image_stream(self):
+        state = stream([0, 4, 8], minimum=0.2)
+        self.assertEqual(state.hw_fps, 0.25)
+        self.assertGreaterEqual(state.hw_fps, state.min_fps)
+
     def test_late_gaps_change_live_rate_but_not_run_score(self):
         for gaps in ((30, 31), (270, 271)):
             state = stream([i / 30 for i in range(301) if i not in gaps])

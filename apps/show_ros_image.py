@@ -69,8 +69,8 @@ Stream aliases:
   FirmwareLog/FwLog → /realsense/D555_<SN>/firmware_log
 
 Output files (headless / debug):
-  Log:   ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>.log
-  Pcap:  ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>.pcap  (--debug only)
+  Log:   ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>-<run_id>.log
+  Pcap:  ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>-<run_id>.pcap  (--debug only)
   Files are auto-deleted on success (stream-specific FPS threshold and frames received).
 
 GUI window layout:
@@ -463,7 +463,7 @@ def resolve_stream_name(name: str) -> str:
 #
 # 【Measurement Algorithm】Sliding-window timestamp method:
 #   Each frame arrival is recorded as time.monotonic() in the ROS callback, stored in deque.
-#   Timestamps older than the window are evicted. FPS is estimated as:
+#   Keep at least two timestamps to measure slow streams. FPS is estimated as:
 #     hw_fps = (window_frame_count - 1) / (newest_ts - oldest_ts)
 #   Live status uses the last two seconds. The final image result uses all
 #   callbacks since the first frame so the last window cannot decide the run.
@@ -537,7 +537,7 @@ class StreamState:
 
         Algorithm — sliding-window timestamp method:
           • Append current monotonic time to _fps_buf (a deque).
-          • Evict entries older than _HW_FPS_WINDOW seconds (O(1) amortised).
+          • Keep the sliding window or the last two samples, whichever is larger.
           • Estimate FPS as (N-1) / (t_last - t_first) where N = window size.
             Using N-1 intervals rather than N avoids fence-post over-counting.
 
@@ -554,9 +554,9 @@ class StreamState:
             self.first_cb_time = now
         self.last_cb_time = now
         self._fps_buf.append(now)
-        # Evict samples outside the sliding window
+        # Preserve one measurable interval even for streams slower than the window.
         cutoff = now - _HW_FPS_WINDOW
-        while self._fps_buf and self._fps_buf[0] < cutoff:
+        while len(self._fps_buf) > 2 and self._fps_buf[0] < cutoff:
             self._fps_buf.popleft()
         n = len(self._fps_buf)
         # Need ≥2 timestamps to compute an interval
@@ -1089,10 +1089,10 @@ def build_combined_frame(
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _make_file_tag(serial: str, stream_str: str) -> str:
-    """Build a file-name prefix:  ros2-<SN>-<stream>-image-<ts>"""
+    """Build a shared log and pcap prefix unique to this run."""
     ts = time.strftime("%Y%m%d_%H%M%S")
     s = re.sub(r"[+,/\\]", "_", stream_str)
-    return f"ros2-{serial}-{s}-image-{ts}"
+    return f"ros2-{serial}-{s}-image-{ts}-{uuid.uuid4().hex[:16]}"
 
 
 def main():
@@ -1332,7 +1332,7 @@ def main():
         nodes.append(node)
         labels.append(label)
         print(f"  → Stream:{label}  topic={topic}  type={msg_type.__name__}"
-              f"  min_fps={min_fps:.1f}"
+              f"  min_fps={min_fps:g}"
               f"{'  od=' + od_topic if od_topic else ''}")
 
     # ── one executor + spin thread per stream ─────────────────────────────────
@@ -1532,7 +1532,7 @@ def main():
                 ok = st.count > 0 and fps >= st.min_fps
             status = "PASS" if ok else "FAIL"
             _log(f"  RESULT  {label:16s}  {status}  "
-                 f"HW:{fps:.1f}fps  min:{st.min_fps:.1f}fps  cnt:{st.count}")
+                 f"HW:{fps:.3f}fps  min:{st.min_fps:.3f}fps  cnt:{st.count}")
             if not ok:
                 all_ok = False
                 exit_code = 1
