@@ -1,10 +1,16 @@
 # Copyright 2026 RealSense
 # SPDX-License-Identifier: Apache-2.0
-"""Viewer rate regression tests. Run with ROS 2 sourced; no camera required."""
+"""Viewer regression tests. Run with ROS 2 sourced; no camera required."""
 import unittest
 from unittest.mock import patch
 
-from show_ros_image import StreamState
+from show_ros_image import StreamState, _make_file_tag
+
+
+class FileTagTest(unittest.TestCase):
+    def test_compressed_alias_stays_in_one_filename(self):
+        tag = _make_file_tag("555001", "Depth+color/compressed,IR1")
+        self.assertTrue(tag.startswith("ros2-555001-Depth_color_compressed_IR1-image-"), tag)
 
 
 def stream(times, minimum=29.5):
