@@ -1091,7 +1091,7 @@ def build_combined_frame(
 def _make_file_tag(serial: str, stream_str: str) -> str:
     """Build a file-name prefix:  ros2-<SN>-<stream>-image-<ts>"""
     ts = time.strftime("%Y%m%d_%H%M%S")
-    s = re.sub(r"[+,]", "_", stream_str)
+    s = re.sub(r"[+,/\\]", "_", stream_str)
     return f"ros2-{serial}-{s}-image-{ts}"
 
 
