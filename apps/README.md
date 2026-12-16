@@ -57,12 +57,14 @@ ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 1
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Magnitude 2
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
 
-# MinZ mode is exposed as Improved_Close_Range_Depth.Enable.
-# Use it as a separate pre-stream mode, not together with decimation on r58.3.
+# Stop Depth and IR before configuring improved close range depth (MinZ).
+# Mode: 0 = Off, 1 = Downscale, 2 = High-Res.
+# If the camera lists Enable instead of Mode, use Enable for both 1 and 0.
+ros2 param list /D555_343122300393 | grep Improved_Close_Range_Depth
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
 python3 show_ros_image.py --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
 
 # Device diagnostics JSON topic
 python3 show_ros_image.py --serial 343122300393 --stream Diagnostics --duration 5
@@ -151,10 +153,11 @@ enabling the depth-cache distance path. The overlay still subscribes to
 detection boxes.
 
 For r58.3 depth filters, `Depth.filter.Temporal.*` and
-`Depth.filter.Decimation.*` are the tested temporal + decimation path. MinZ is
-not exposed as a literal `MinZ` parameter; use
-`Depth.filter.Improved_Close_Range_Depth.Enable` and keep it separate from
-decimation. Diagnostics are published as `std_msgs/msg/String` JSON on
+`Depth.filter.Decimation.*` are the tested temporal + decimation path.
+For MinZ, check which control the camera lists: `Depth.filter.Improved_Close_Range_Depth.Mode`
+or the legacy `.Enable` switch. Keep MinZ separate from decimation.
+
+Diagnostics are published as `std_msgs/msg/String` JSON on
 `/realsense/<SN>/diagnostics` when subscribed.
 
 Firmware logs are published as `std_msgs/msg/String` JSON on

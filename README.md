@@ -319,18 +319,16 @@ Native ROS temporal and decimation controls and improved close range depth
 | `Depth.filter.Temporal.Persistency` | Integer | Temporal persistency mode |
 | `Depth.filter.Decimation.Toggle` | Integer | Enable/disable decimation filtering |
 | `Depth.filter.Decimation.Magnitude` | Integer | Decimation magnitude |
-| `Depth.filter.Improved_Close_Range_Depth.Enable` | Integer | Enable improved close range depth on firmware that exposes it |
-| `Depth.filter.Improved_Close_Range_Depth.Mode` | Integer | Improved close range depth mode on firmware that exposes it: `0` = Off, `1` = Downscale, `2` = High-Res |
-
-Use `ros2 param list /D555_<Serial>` to choose the control exposed by your firmware. Stop depth and IR streaming before changing `Mode`.
+| `Depth.filter.Improved_Close_Range_Depth.Mode` | Integer | Improved close range depth (MinZ): `0` = Off, `1` = Downscale, `2` = High-Res |
+| `Depth.filter.Improved_Close_Range_Depth.Enable` | Integer | Legacy MinZ control: `0` = Off, `1` = On |
 
 Filter restrictions:
 - Apply graph-selection filters, such as decimation, before starting Depth,
   AlignedDepth, PointCloud, or ObjectDetection subscribers.
 - Decimation + temporal is the validated depth-filter combination.
-- MinZ is not exposed as a literal `MinZ` ROS parameter. Use
-  `Depth.filter.Improved_Close_Range_Depth.Enable` or `.Mode`, whichever your
-  firmware lists.
+- Stop Depth and IR streams before changing MinZ. Use `.Mode` if listed.
+  If the device lists only `.Enable`, use that switch instead; it does not
+  accept `2` (High-Res).
 - ObjectDetection and depth filters are not concurrent workflows; stop OD before
   enabling depth filters, and stop depth-filter streaming before enabling OD
   distance.
@@ -421,15 +419,15 @@ ros2 param get /D555_343122300393 Depth.filter.Decimation.Magnitude
 python3 apps/show_ros_image.py \
   --serial 343122300393 --stream Depth --duration 10
 
-# Configure improved close range depth (MinZ) separately from decimation.
-# If the device lists Mode instead of Enable, substitute Mode in both commands
-# below (0 = Off, 1 = Downscale, 2 = High-Res).
+# Stop Depth and IR before configuring improved close range depth (MinZ).
+# Mode: 0 = Off, 1 = Downscale, 2 = High-Res.
+# If the camera lists Enable instead of Mode, use Enable for both 1 and 0.
 ros2 param list /D555_343122300393 | grep Improved_Close_Range_Depth
 ros2 param set /D555_343122300393 Depth.filter.Decimation.Toggle 0
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 1
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 1
 python3 apps/show_ros_image.py \
   --serial 343122300393 --stream Depth --duration 10
-ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Enable 0
+ros2 param set /D555_343122300393 Depth.filter.Improved_Close_Range_Depth.Mode 0
 
 # Enable on-device aligned depth
 ros2 param set /D555_343122300393 Depth.option.Align_Depth 1

@@ -44,12 +44,14 @@ Usage examples:
   ros2 param set /D555_344522301530 Depth.filter.Decimation.Magnitude 2
   python3 show_ros_image.py --serial 344522301530 --stream Depth --duration 10
 
-  # MinZ is exposed as Improved_Close_Range_Depth.Enable in native ROS.
-  # Use it as a separate pre-stream mode, not together with decimation.
+  # Stop Depth and IR before configuring improved close range depth (MinZ).
+  # Mode: 0 = Off, 1 = Downscale, 2 = High-Res.
+  # If the camera lists Enable instead of Mode, use Enable for both 1 and 0.
+  ros2 param list /D555_344522301530 | grep Improved_Close_Range_Depth
   ros2 param set /D555_344522301530 Depth.filter.Decimation.Toggle 0
-  ros2 param set /D555_344522301530 Depth.filter.Improved_Close_Range_Depth.Enable 1
+  ros2 param set /D555_344522301530 Depth.filter.Improved_Close_Range_Depth.Mode 1
   python3 show_ros_image.py --serial 344522301530 --stream Depth --duration 10
-  ros2 param set /D555_344522301530 Depth.filter.Improved_Close_Range_Depth.Enable 0
+  ros2 param set /D555_344522301530 Depth.filter.Improved_Close_Range_Depth.Mode 0
 
   # Device diagnostics JSON topic
   python3 show_ros_image.py --serial 344522301530 --stream Diagnostics --duration 5
