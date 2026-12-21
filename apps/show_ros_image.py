@@ -33,15 +33,15 @@ Usage examples:
   # Multiple streams ('+' or ',' separated)
   python3 show_ros_image.py --gui --stream Depth+IR1+IR2
 
-  # Native r58.3 PointCloud2 smoke test
+  # Native 7.58.40209.12058 PointCloud2 smoke test
   ros2 param set /D555_344522301530 Depth.option.Enable_PointCloud 2
   python3 show_ros_image.py --serial 344522301530 --stream Depth_Color_Points --duration 10
   ros2 param set /D555_344522301530 Depth.option.Enable_PointCloud 0
 
-  # Native r58.3 depth filters; set graph-selection filters before streaming.
+  # Configure depth filters before streaming (firmware 7.58.40209.12058 or later).
   ros2 param set /D555_344522301530 Depth.filter.Temporal.Toggle 1
   ros2 param set /D555_344522301530 Depth.filter.Decimation.Toggle 1
-  ros2 param set /D555_344522301530 Depth.filter.Decimation.Magnitude 2
+  ros2 param get /D555_344522301530 Depth.filter.Decimation.Magnitude
   python3 show_ros_image.py --serial 344522301530 --stream Depth --duration 10
 
   # MinZ is exposed as Improved_Close_Range_Depth.Enable in native ROS.
@@ -69,8 +69,8 @@ Stream aliases:
   FirmwareLog/FwLog → /realsense/D555_<SN>/firmware_log
 
 Output files (headless / debug):
-  Log:   ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>.log
-  Pcap:  ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>.pcap  (--debug only)
+  Log:   ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>-<run_id>.log
+  Pcap:  ros2-<SN>-<stream>-image-<YYYYMMDD_HHMMSS>-<run_id>.pcap  (--debug only)
   Files are auto-deleted on success (stream-specific FPS threshold and frames received).
 
 GUI window layout:
@@ -95,8 +95,11 @@ import signal
 import time
 import subprocess
 import collections
+import math
 import rclpy
+from rclpy.exceptions import InvalidTopicNameException
 from rclpy.node import Node
+from rclpy.validate_full_topic_name import validate_full_topic_name
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
 
 from sensor_msgs.msg import Image, CompressedImage, PointCloud2
@@ -137,27 +140,31 @@ def build_topic(serial: str, stream: str) -> str:
     return f"/realsense/D555_{serial}_{stream}"
 
 
-def is_compressed_stream(stream: str, topic: str) -> bool:
-    s = (stream or "").lower()
-    t = (topic or "").lower()
-    return ("compressed" in s) or ("compressed" in t)
+def discover_topic_type(topic: str):
+    """Wait for DDS discovery before choosing the explicit topic's subscription."""
+    validate_full_topic_name(topic)
+    node = rclpy.create_node("d555_viewer_discovery")
+    try:
+        deadline = time.monotonic() + 5.0
+        while True:
+            types = {p.topic_type for p in node.get_publishers_info_by_topic(topic)}
+            if types:
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError(f"No publisher discovered for {topic} within 5 s")
+            time.sleep(0.1)
+    finally:
+        node.destroy_node()
 
-
-def is_pointcloud_stream(stream: str, topic: str) -> bool:
-    s = (stream or "").lower()
-    t = (topic or "").lower()
-    return any(token in s or token in t for token in (
-        "pointcloud", "points", "depth_color_points"))
-
-
-def is_string_stream(stream: str, topic: str) -> bool:
-    s = (stream or "").lower()
-    t = (topic or "").lower()
-    return (
-        s in ("diagnostics", "diag", "firmwarelog", "fwlog")
-        or t.endswith("/diagnostics")
-        or t.endswith("/firmware_log")
-    )
+    supported = {
+        "sensor_msgs/msg/Image": Image,
+        "sensor_msgs/msg/CompressedImage": CompressedImage,
+        "sensor_msgs/msg/PointCloud2": PointCloud2,
+        "std_msgs/msg/String": String,
+    }
+    if len(types) != 1 or not types.issubset(supported):
+        raise ValueError(f"Expected one supported message type for {topic}, got {sorted(types)}")
+    return supported[types.pop()]
 
 
 def detect_serial() -> str:
@@ -288,10 +295,10 @@ def _run_cmd(cmd: list[str], timeout_sec: float = 8.0) -> tuple[bool, str]:
         return False, str(e)
 
 
-def _parse_rs_dds_config_net() -> dict:
+def _parse_rs_dds_config_net(serial: str) -> dict:
     """Parse IP/MTU/traffic delay from rs-dds-config output."""
     info = {"camera_ip": None, "device_mtu": None, "traffic_delay_us": None}
-    ok, out = _run_cmd(["rs-dds-config"], timeout_sec=20.0)
+    ok, out = _run_cmd(["rs-dds-config", "--serial-number", serial], timeout_sec=20.0)
     if not out:
         return info
 
@@ -336,7 +343,7 @@ def _try_read_device_ufo_from_serial() -> str:
     return matches[-1] if matches else "unknown"
 
 
-def check_stream_network_preconditions(device_info: dict,
+def check_stream_network_preconditions(device_info: dict, serial: str,
                                        check_ufo: bool = False) -> bool:
     """Dump device MTU/traffic_delay/UFO and verify host MTU matches."""
     camera_ip = None
@@ -344,7 +351,7 @@ def check_stream_network_preconditions(device_info: dict,
     traffic_delay_us = None
 
     net_line = device_info.get("net", "") or ""
-    m_ip = re.search(r"IP:(\S+)", net_line)
+    m_ip = re.search(r"IP:(\d+(?:\.\d+){3})", net_line)
     if m_ip:
         camera_ip = m_ip.group(1)
     m_mtu = re.search(r"MTU:(\d+)", net_line)
@@ -354,11 +361,13 @@ def check_stream_network_preconditions(device_info: dict,
     if m_delay:
         traffic_delay_us = m_delay.group(1)
 
-    # Fallback to rs-dds-config if Device.Info did not include full fields
-    rs_cfg = _parse_rs_dds_config_net()
-    camera_ip = camera_ip or rs_cfg.get("camera_ip")
-    device_mtu = device_mtu or rs_cfg.get("device_mtu")
-    traffic_delay_us = traffic_delay_us or rs_cfg.get("traffic_delay_us")
+    # The ROS service provides these fields on current firmware. Only try the
+    # SDK tool when they are missing and query the selected device explicitly.
+    if not camera_ip or not device_mtu:
+        rs_cfg = _parse_rs_dds_config_net(serial)
+        camera_ip = camera_ip or rs_cfg["camera_ip"]
+        device_mtu = device_mtu or rs_cfg["device_mtu"]
+        traffic_delay_us = traffic_delay_us or rs_cfg["traffic_delay_us"]
 
     ufo_state = _try_read_device_ufo_from_serial() if check_ufo else "skipped"
 
@@ -420,6 +429,7 @@ _STREAM_ALIASES: dict[str, str] = {
     "infrared3":    "Infrared_3",
     "compcolor":    "CompressedColor",
     "compressedcolor": "CompressedColor",
+    "color/compressed": "CompressedColor",
     "points":       "Depth_Color_Points",
     "pointcloud":   "Depth_Color_Points",
     "depthcolorpoints": "Depth_Color_Points",
@@ -452,17 +462,17 @@ def resolve_stream_name(name: str) -> str:
 # ── Hardware FPS Measurement & Performance Isolation ────────────────────────────
 #
 # 【Measurement Algorithm】Sliding-window timestamp method:
-#   Each frame arrival is recorded as time.time() in the ROS callback, stored in deque.
-#   Timestamps older than the window are evicted. FPS is estimated as:
+#   Each frame arrival is recorded as time.monotonic() in the ROS callback, stored in deque.
+#   Keep at least two timestamps to measure slow streams. FPS is estimated as:
 #     hw_fps = (window_frame_count - 1) / (newest_ts - oldest_ts)
-#   Window length _HW_FPS_WINDOW = 2.0s contains ~60 samples at 30fps,
-#   statistical error < 1%, sufficient to reflect true frame rate.
+#   Live status uses the last two seconds. The final image result uses all
+#   callbacks since the first frame so the last window cannot decide the run.
 #
 # 【Accuracy Guarantees】
 #   • Timestamps captured at callback entry (not imshow), reflecting actual DDS delivery.
 #   • Sliding window smooths short-term jitter; 2s window balances response & stability.
 #   • No dependency on frame sequence numbers (fid), avoiding reorder/retransmit errors.
-#   • Potential error sources: Python GIL + time.time() precision (~1µs on Linux, adequate);
+#   • Potential error sources: Python GIL and scheduling jitter;
 #     if DDS QoS drops frames (BEST_EFFORT), hw_fps naturally decreases, reflecting reality.
 #
 # 【Decoupled from Display — No RX Performance Impact】
@@ -507,14 +517,13 @@ class StreamState:
         self.min_fps = float(min_fps)
         self.hw_fps = 0.0
         self._fps_buf = collections.deque()   # timestamps of received frames
-        # wall-clock time of first callback (None = never)
         self.first_cb_time = None
-        self.last_cb_time = None   # wall-clock time of most recent callback
+        self.last_cb_time = None
         # display-fps bookkeeping
         self.last_show = 0.0
         self.dis_fps = 0.0
         self._dis_count = 0
-        self._dis_t = time.time()
+        self._dis_t = time.monotonic()
         # set True when the window is closed by user (X button)
         self.closed = False
         # Object detection overlay data (populated when --od is used)
@@ -527,8 +536,8 @@ class StreamState:
         Called inside the ROS callback (spin thread), holding self.lock.
 
         Algorithm — sliding-window timestamp method:
-          • Append current wall-clock time to _fps_buf (a deque).
-          • Evict entries older than _HW_FPS_WINDOW seconds (O(1) amortised).
+          • Append current monotonic time to _fps_buf (a deque).
+          • Keep the sliding window or the last two samples, whichever is larger.
           • Estimate FPS as (N-1) / (t_last - t_first) where N = window size.
             Using N-1 intervals rather than N avoids fence-post over-counting.
 
@@ -540,27 +549,47 @@ class StreamState:
           • Lock hold time is O(window evictions) ~ a few µs at 30 fps,
             negligible compared to DDS/network inter-frame gap (~33 ms).
         """
-        now = time.time()
+        now = time.monotonic()
         if self.first_cb_time is None:
-            self.first_cb_time = now   # mark first-ever callback arrival
+            self.first_cb_time = now
         self.last_cb_time = now
         self._fps_buf.append(now)
-        # Evict samples outside the sliding window
+        # Preserve one measurable interval even for streams slower than the window.
         cutoff = now - _HW_FPS_WINDOW
-        while self._fps_buf and self._fps_buf[0] < cutoff:
+        while len(self._fps_buf) > 2 and self._fps_buf[0] < cutoff:
             self._fps_buf.popleft()
         n = len(self._fps_buf)
         # Need ≥2 timestamps to compute an interval
-        if n > 1:
+        if n > 1 and now > self._fps_buf[0]:
             self.hw_fps = (n - 1) / (self._fps_buf[-1] - self._fps_buf[0])
         else:
             self.hw_fps = 0.0
         self.count += 1
 
+    def image_result_fps(self, end_time: float) -> float:
+        """Score all received images, excluding discovery and teardown."""
+        if self.count < 2 or self.last_cb_time <= self.first_cb_time:
+            return 0.0
+        elapsed = self.last_cb_time - self.first_cb_time
+        fps = (self.count - 1) / elapsed
+        # Count silence at the end, allowing one normal frame interval.
+        if end_time > self.last_cb_time:
+            fps = min(fps, self.count / (end_time - self.first_cb_time))
+        return fps
+
+    def status(self, now: float, fps=None) -> str:
+        if self.last_cb_time is None:
+            return "NO_CB"
+        if now - self.last_cb_time > _HW_FPS_WINDOW:
+            return "STALE"
+        if fps is None:
+            fps = self.hw_fps
+        return "LOW_FPS" if fps < self.min_fps else "LIVE"
+
     def record_display_frame(self):
         """Call each time a frame is actually rendered to screen."""
         self._dis_count += 1
-        now = time.time()
+        now = time.monotonic()
         dt = now - self._dis_t
         if dt >= 1.0:
             self.dis_fps = self._dis_count / dt
@@ -569,8 +598,7 @@ class StreamState:
 
 
 class Viewer(Node):
-    def __init__(self, topic: str, compressed: bool, pointcloud: bool,
-                 string_stream: bool,
+    def __init__(self, topic: str, msg_type,
                  node_name: str, state: StreamState, render_frames: bool = True,
                  od_topic: str = None):
         super().__init__(node_name)
@@ -581,30 +609,22 @@ class Viewer(Node):
         self.bridge = CvBridge()
         self.state = state
         self.render_frames = render_frames
-        self._sub = None
+        callbacks = {
+            Image: self._cb_image,
+            CompressedImage: self._cb_compressed,
+            PointCloud2: self._cb_pointcloud,
+            String: self._cb_string,
+        }
+        # OD starts the D555 RGB producer. Adding it after compressed color
+        # restarts that producer and interrupts the measured image stream.
         self._od_sub = None
-
-        if string_stream:
-            self._sub = self.create_subscription(
-                String, topic, self._cb_string, qos)
-            self.get_logger().info(f"[{topic}] String BEST_EFFORT")
-        elif pointcloud:
-            self._sub = self.create_subscription(
-                PointCloud2, topic, self._cb_pointcloud, qos)
-            self.get_logger().info(f"[{topic}] PointCloud2 BEST_EFFORT")
-        elif compressed:
-            self._sub = self.create_subscription(
-                CompressedImage, topic, self._cb_compressed, qos)
-            self.get_logger().info(f"[{topic}] CompressedImage BEST_EFFORT")
-        else:
-            self._sub = self.create_subscription(
-                Image, topic, self._cb_image, qos)
-            self.get_logger().info(f"[{topic}] Image BEST_EFFORT")
-
         if od_topic:
             self._od_sub = self.create_subscription(
                 String, od_topic, self._cb_od, qos)
             self.get_logger().info(f"[{od_topic}] OD overlay enabled")
+
+        self._sub = self.create_subscription(msg_type, topic, callbacks[msg_type], qos)
+        self.get_logger().info(f"[{topic}] {msg_type.__name__} BEST_EFFORT")
 
     def unsubscribe(self):
         """Cancel the subscription so no more callbacks fire."""
@@ -1016,25 +1036,9 @@ def build_combined_frame(
             dis_fps = st.dis_fps
             fmt = st.fmt
             total_count = st.count
-            first_cb = st.first_cb_time
-            last_cb = st.last_cb_time
+            stream_status = st.status(time.monotonic())
             od_dets = list(st.od_detections)  # snapshot OD detections
             od_cnt = st.od_count
-
-        now = time.time()
-        # Determine stream health status:
-        #   NO_CB   – callback has never fired (likely DDS discovery not matched)
-        #   STALE   – callback fired before but not in last 2s (stream interrupted)
-        #   LOW_FPS – receiving frames but HW FPS < stream threshold (degraded)
-        #   LIVE    – actively receiving AND HW FPS >= stream threshold
-        if first_cb is None:
-            stream_status = "NO_CB"
-        elif (now - last_cb) > _HW_FPS_WINDOW:
-            stream_status = "STALE"
-        elif hw_fps < st.min_fps:
-            stream_status = "LOW_FPS"
-        else:
-            stream_status = "LIVE"
 
         # Resize frame or placeholder
         if frames[idx] is not None:
@@ -1087,10 +1091,10 @@ def build_combined_frame(
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _make_file_tag(serial: str, stream_str: str) -> str:
-    """Build a file-name prefix:  ros2-<SN>-<stream>-image-<ts>"""
+    """Build a shared log and pcap prefix unique to this run."""
     ts = time.strftime("%Y%m%d_%H%M%S")
-    s = re.sub(r"[+,]", "_", stream_str)
-    return f"ros2-{serial}-{s}-image-{ts}"
+    s = re.sub(r"[+,/\\]", "_", stream_str)
+    return f"ros2-{serial}-{s}-image-{ts}-{uuid.uuid4().hex[:16]}"
 
 
 def main():
@@ -1114,11 +1118,14 @@ def main():
               "e.g. Depth+IR1+IR2"),
     )
     ap.add_argument(
-        "--topic", help="Single full topic path (overrides --serial/--stream)")
+        "--topic", help="Single full topic path (overrides --stream and infers the D555 serial)")
     ap.add_argument("--domain-id", type=int, help="Override ROS_DOMAIN_ID")
     ap.add_argument("--gui", nargs="?", const="on", default="off",
                     help="GUI mode: 'on' or omitted = enable GUI, 'off' = headless (default: headless).  "
                          "Examples: --gui (enable), --gui on (enable), --gui off (disable).")
+    ap.add_argument("--min-fps", type=float,
+                    help="Minimum received rate for all selected streams. Default: "
+                         "29.5 for images and 0.1 for point clouds or text.")
     ap.add_argument("--debug", action="store_true",
                     help="Capture a pcap (first 10s) for offline DDS analysis.")
     ap.add_argument("--duration", type=float, default=0,
@@ -1133,6 +1140,8 @@ def main():
                     help="Enable object detection overlay.  Subscribes to the dedicated "
                          "OD topic and draws bounding boxes on Color or Color/compressed streams.")
     args = ap.parse_args()
+    if args.min_fps is not None and (not math.isfinite(args.min_fps) or args.min_fps <= 0):
+        ap.error("--min-fps must be a finite number greater than zero")
 
     if args.domain_id is not None:
         os.environ["ROS_DOMAIN_ID"] = str(args.domain_id)
@@ -1150,66 +1159,73 @@ def main():
     serials_raw = args.serial or ""
     serials = [s.strip() for s in re.split(
         r"[,\s]+", serials_raw) if s.strip()]
-    if not args.topic and not serials:
-        _auto = detect_serial()
-        if _auto:
-            serials = [_auto]
+    if args.topic:
+        match = re.match(r"^/realsense/D555_(\d+)(?:[_/]|$)", args.topic)
+        serials = [match.group(1)] if match else serials[:1]
+    elif not serials:
+        detected_serial = detect_serial()
+        if detected_serial:
+            serials = [detected_serial]
     if not args.topic and not serials:
         print("ERROR: no D555 node found. Provide --serial or start the camera node.",
               file=sys.stderr)
         return 3
-    serial = serials[0]  # primary serial (used for file tag, device info)
+    serial = serials[0] if serials else ""
 
-    # ── build (topic, label) list ─────────────────────────────────────────────
-    if args.topic:
-        streams_info = [(args.topic, args.topic.split("/")[-1])]
-    else:
-        raw_names = re.split(r"[+,]", args.stream.strip())
-        stream_names = [resolve_stream_name(
-            s.strip()) for s in raw_names if s.strip()]
-        # Multi-serial mode: cross-product of serials × streams
-        streams_info = []
+    streams_info = []
+    if not args.topic:
+        stream_types = {
+            "CompressedColor": CompressedImage,
+            "Depth_Color_Points": PointCloud2,
+            "Diagnostics": String,
+            "FirmwareLog": String,
+        }
+        stream_names = [resolve_stream_name(s.strip())
+                        for s in re.split(r"[+,]", args.stream) if s.strip()]
         for sn in serials:
             for s in stream_names:
                 label = f"{sn}_{s}" if len(serials) > 1 else s
-                streams_info.append((build_topic(sn, s), label))
-
-    if not streams_info:
-        print("ERROR: no streams specified.", file=sys.stderr)
-        return 3
+                streams_info.append((build_topic(sn, s), label, stream_types.get(s, Image)))
+        if not streams_info:
+            print("ERROR: no streams specified.", file=sys.stderr)
+            return 3
 
     # ── output file paths ─────────────────────────────────────────────────────
     _script_dir = os.path.dirname(os.path.abspath(__file__))
-    file_tag = _make_file_tag(serial, args.stream)
+    stream_label = args.topic.split("/")[-1] if args.topic else args.stream
+    file_tag = _make_file_tag(serial or "topic", stream_label)
     log_path = os.path.join(_script_dir, f"{file_tag}.log")
     pcap_path = os.path.join(
         _script_dir, f"{file_tag}.pcap") if debug_mode else None
 
-    # ── fetch device info (retry up to 2 extra times on transient failure) ────
-    # In multi-serial mode, query ALL cameras to pre-warm DDS discovery.
-    # This ensures the ros2 daemon discovers all camera participants before
-    # we create our subscriber, avoiding SPDP/SEDP race conditions.
+    # Query each selected camera before creating its DDS subscriptions.
     device_info = {"sn_fw": "SN:(unknown)", "net": ""}
-    if serials:
-        for sn in serials:
-            _MAX_RETRIES = 3
-            for _attempt in range(1, _MAX_RETRIES + 1):
-                print(
-                    f"  Querying Device.Info for SN:{sn} … (attempt {_attempt}/{_MAX_RETRIES})")
-                _info = fetch_device_info(sn)
-                _sn_str = _info["sn_fw"].lower()
-                if "unavailable" not in _sn_str and "error" not in _sn_str:
-                    break
-                if _attempt < _MAX_RETRIES:
-                    print(f"  Retrying in 1 s … ({_info['sn_fw']})")
-                    time.sleep(1)
-            if sn == serial:
-                device_info = _info  # use primary serial's info for banner/NIC
-            print(f"  Device: {_info['sn_fw']}")
+    for sn in serials:
+        for attempt in range(1, 4):
+            print(f"  Querying Device.Info for SN:{sn} … (attempt {attempt}/3)")
+            info = fetch_device_info(sn)
+            summary = info["sn_fw"].lower()
+            if "unavailable" not in summary and "error" not in summary:
+                break
+            if attempt < 3:
+                print(f"  Retrying in 1 s … ({info['sn_fw']})")
+                time.sleep(1)
+        if sn == serial:
+            device_info = info  # Use the primary device for the banner and capture interface.
+        print(f"  Device: {info['sn_fw']}")
+        if not check_stream_network_preconditions(info, sn, check_ufo=debug_mode and sn == serial):
+            print(f"ERROR: pre-stream network check failed for SN:{sn}", file=sys.stderr)
+            return 4
 
-    if not check_stream_network_preconditions(device_info, check_ufo=debug_mode):
-        print("ERROR: pre-stream network check failed (MTU mismatch or missing net info)", file=sys.stderr)
-        return 4
+    rclpy.init()
+    if args.topic:
+        try:
+            msg_type = discover_topic_type(args.topic)
+        except (InvalidTopicNameException, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            rclpy.shutdown()
+            return 3
+        streams_info.append((args.topic, stream_label, msg_type))
 
     # ── optional: start pcap capture (--debug) ────────────────────────────────
     pcap_proc = None
@@ -1278,8 +1294,6 @@ def main():
             clean = f"n_{clean}" if clean else "node"
         return clean
 
-    # ── init rclpy & create one Viewer node per stream ────────────────────────
-    rclpy.init()
     n_streams = len(streams_info)
     states:      list[StreamState] = []
     nodes:       list[Viewer] = []
@@ -1290,8 +1304,8 @@ def main():
     # active with the PointCloud reader. Keep these subscriptions hidden so a
     # PointCloud smoke test does not need to render or score extra streams.
     pointcloud_guard_serials = set()
-    for topic, label in streams_info:
-        if not is_pointcloud_stream(label, topic):
+    for topic, _, msg_type in streams_info:
+        if msg_type is not PointCloud2:
             continue
         _sn_match = re.search(r"D555_(\d+)", topic)
         _sn = _sn_match.group(1) if _sn_match else serial
@@ -1302,31 +1316,25 @@ def main():
         guard_nodes.append(PointCloudGuard(sn))
         print(f"  → PointCloud guard: SN:{sn} Depth+Color hidden subscribers")
 
-    for topic, label in streams_info:
-        compressed = is_compressed_stream(label, topic)
-        pointcloud = is_pointcloud_stream(label, topic)
-        string_stream = is_string_stream(label, topic)
+    for topic, label, msg_type in streams_info:
         node_name = sanitize(f"d555_viewer_{label}_{uuid.uuid4().hex[:6]}")
-        min_fps = 0.1 if (pointcloud or string_stream) else _HW_FPS_OK_THRESHOLD
+        min_fps = args.min_fps
+        if min_fps is None:
+            min_fps = 0.1 if msg_type in (PointCloud2, String) else _HW_FPS_OK_THRESHOLD
         st = StreamState(min_fps=min_fps)
         # Determine OD topic for this stream (--od flag, Color or Color/compressed only)
         od_topic = None
         if args.od:
-            _base = label.split("_")[-1] if "_" in label else label
-            _base_key = _base.lower().replace("/", "")
-            if _base_key in ("color", "compressedcolor", "colorcompressed"):
-                # Infer serial from the image topic path
-                _sn_match = re.search(r"D555_(\d+)", topic)
-                _sn = _sn_match.group(1) if _sn_match else serial
-                od_topic = f"/realsense/D555_{_sn}_ObjectDetection"
-        node = Viewer(topic, compressed, pointcloud, string_stream, node_name, st,
+            match = re.fullmatch(r"/realsense/D555_(\d+)_Color(?:/compressed)?", topic)
+            if match:
+                od_topic = f"/realsense/D555_{match.group(1)}_ObjectDetection"
+        node = Viewer(topic, msg_type, node_name, st,
                       render_frames=gui_mode, od_topic=od_topic)
         states.append(st)
         nodes.append(node)
         labels.append(label)
-        print(f"  → Stream:{label}  topic={topic}  compressed={compressed}"
-              f"  pointcloud={pointcloud}  string={string_stream}"
-              f"  min_fps={min_fps:.1f}"
+        print(f"  → Stream:{label}  topic={topic}  type={msg_type.__name__}"
+              f"  min_fps={min_fps:g}"
               f"{'  od=' + od_topic if od_topic else ''}")
 
     # ── one executor + spin thread per stream ─────────────────────────────────
@@ -1385,17 +1393,17 @@ def main():
     except OSError as e:
         print(f"[WARN] Cannot open log file {log_path}: {e}")
         sys.exit(1)
-    start_wall = time.time()
+    start_time = time.monotonic()
 
     def _log(msg: str):
         """Write a line to both stdout and the log file."""
-        elapsed = time.time() - start_wall
+        elapsed = time.monotonic() - start_time
         line = f"[{elapsed:8.2f}s] {msg}"
         print(line)
         log_fh.write(line + "\n")
         log_fh.flush()
 
-    _log(f"SN:{serial}  streams:{args.stream}  gui:{gui_mode}  debug:{debug_mode}")
+    _log(f"SN:{serial}  streams:{args.topic or args.stream}  gui:{gui_mode}  debug:{debug_mode}")
     _log(f"Device: {device_info['sn_fw']}")
     if device_info.get('net'):
         _log(f"Net:    {device_info['net']}")
@@ -1430,10 +1438,10 @@ def main():
 
     try:
         while True:
-            now = time.time()
+            now = time.monotonic()
 
             # ── duration timeout ──────────────────────────────────────────────
-            if duration > 0 and (now - start_wall) >= duration:
+            if duration > 0 and (now - start_time) >= duration:
                 _log(f"Duration {duration}s reached – exiting.")
                 break
 
@@ -1487,22 +1495,14 @@ def main():
                     with st.lock:
                         hw = st.hw_fps
                         cnt = st.count
-                        fcb = st.first_cb_time
-                        lcb = st.last_cb_time
-                    if fcb is None:
-                        tag = "NO_CB"
-                    elif (now - lcb) > _HW_FPS_WINDOW:
-                        tag = "STALE"
-                    elif hw < st.min_fps:
-                        tag = "LOW_FPS"
-                    else:
-                        tag = "LIVE"
+                        tag = st.status(now)
                     _log(
                         f"  {labels[i]:16s}  [{tag:7s}]  HW:{hw:5.1f}fps  cnt:{cnt}")
 
     except KeyboardInterrupt:  # fallback for environments that bypass signal handler
         _log("Ctrl-C – stopping.")
     finally:
+        end_time = time.monotonic()
         teardown_all()
         # ── stop pcap if still running ────────────────────────────────────────
         if pcap_proc and pcap_proc.poll() is None:
@@ -1523,11 +1523,18 @@ def main():
 
         # ── evaluate pass/fail ────────────────────────────────────────────────
         all_ok = True
-        for i, st in enumerate(states):
-            ok = (st.count > 0 and st.hw_fps >= st.min_fps)
+        for (_, label, msg_type), st in zip(streams_info, states):
+            # Images must still be live at measurement end. Point clouds and
+            # event-driven text retain their sample/rate smoke-test criteria.
+            if msg_type in (Image, CompressedImage):
+                fps = st.image_result_fps(end_time)
+                ok = st.status(end_time, fps) == "LIVE"
+            else:
+                fps = st.hw_fps
+                ok = st.count > 0 and fps >= st.min_fps
             status = "PASS" if ok else "FAIL"
-            _log(f"  RESULT  {labels[i]:16s}  {status}  "
-                 f"HW:{st.hw_fps:.1f}fps  min:{st.min_fps:.1f}fps  cnt:{st.count}")
+            _log(f"  RESULT  {label:16s}  {status}  "
+                 f"HW:{fps:.3f}fps  min:{st.min_fps:.3f}fps  cnt:{st.count}")
             if not ok:
                 all_ok = False
                 exit_code = 1
