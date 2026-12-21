@@ -4,7 +4,8 @@
 import unittest
 from unittest.mock import patch
 
-from show_ros_image import CompressedImage, StreamState, Viewer, _make_file_tag
+import show_ros_image as viewer
+from show_ros_image import CompressedImage, Image, StreamState, Viewer, _make_file_tag
 
 
 class ViewerTest(unittest.TestCase):
@@ -16,6 +17,38 @@ class ViewerTest(unittest.TestCase):
         od = "/realsense/D555_555001_ObjectDetection"
         Viewer(color, CompressedImage, "viewer", StreamState(), od_topic=od)
         self.assertEqual([call.args[1] for call in subscribe.call_args_list], [od, color])
+
+    def test_only_defer_raw_color_for_the_same_camera_with_od(self):
+        raw = ("/realsense/D555_1_Color", "Color", Image)
+        jpeg = (raw[0] + "/compressed", "CompressedColor", CompressedImage)
+        other = ("/realsense/D555_2_Color", "Color", Image)
+        other_jpeg = (other[0] + "/compressed", "CompressedColor", CompressedImage)
+        self.assertEqual(viewer._deferred_color_streams([raw, jpeg], False), {})
+        self.assertEqual(viewer._deferred_color_streams([raw, other_jpeg], True), {})
+        self.assertEqual(viewer._deferred_color_streams([jpeg], True), {})
+        self.assertEqual(viewer._deferred_color_streams(
+            [raw, other_jpeg, jpeg, other], True), {0: 2, 3: 1})
+
+    @patch("show_ros_image.Node.__init__", return_value=None)
+    @patch.object(Viewer, "get_logger")
+    @patch.object(Viewer, "create_subscription")
+    def test_deferred_color_keeps_od_and_opens_image_once(self, subscribe, *_):
+        raw = "/realsense/D555_1_Color"
+        od = "/realsense/D555_1_ObjectDetection"
+        node = Viewer(raw, Image, "viewer", StreamState(), od_topic=od, defer_stream=True)
+        self.assertEqual([call.args[1] for call in subscribe.call_args_list], [od])
+        node.start_stream()
+        node.start_stream()
+        self.assertEqual([call.args[1] for call in subscribe.call_args_list], [od, raw])
+
+    @patch("show_ros_image.Node.__init__", return_value=None)
+    @patch.object(Viewer, "create_subscription")
+    def test_cancel_before_compressed_frame(self, subscribe, *_):
+        node = Viewer("/realsense/D555_1_Color", Image, "viewer", StreamState(),
+                      defer_stream=True)
+        node.unsubscribe()
+        node.start_stream()
+        subscribe.assert_not_called()
 
 
 class FileTagTest(unittest.TestCase):

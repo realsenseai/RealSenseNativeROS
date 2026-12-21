@@ -597,10 +597,21 @@ class StreamState:
             self._dis_t = now
 
 
+def _deferred_color_streams(streams_info, od_enabled):
+    """Map raw Color indices to the matching camera's compressed stream index."""
+    if not od_enabled:
+        return {}
+    compressed = {topic: i for i, (topic, _, kind) in enumerate(streams_info)
+                  if kind is CompressedImage}
+    return {i: compressed[topic + "/compressed"]
+            for i, (topic, _, kind) in enumerate(streams_info)
+            if kind is Image and topic + "/compressed" in compressed}
+
+
 class Viewer(Node):
     def __init__(self, topic: str, msg_type,
                  node_name: str, state: StreamState, render_frames: bool = True,
-                 od_topic: str = None):
+                 od_topic: str = None, defer_stream: bool = False):
         super().__init__(node_name)
         qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5)
         qos.reliability = ReliabilityPolicy.BEST_EFFORT
@@ -623,11 +634,22 @@ class Viewer(Node):
                 String, od_topic, self._cb_od, qos)
             self.get_logger().info(f"[{od_topic}] OD overlay enabled")
 
-        self._sub = self.create_subscription(msg_type, topic, callbacks[msg_type], qos)
+        self._sub = None
+        self._stream_args = (msg_type, topic, callbacks[msg_type], qos)
+        if not defer_stream:
+            self.start_stream()
+
+    def start_stream(self):
+        if self._stream_args is None or self.state.closed:
+            return
+        msg_type, topic, callback, qos = self._stream_args
+        self._sub = self.create_subscription(msg_type, topic, callback, qos)
+        self._stream_args = None
         self.get_logger().info(f"[{topic}] {msg_type.__name__} BEST_EFFORT")
 
     def unsubscribe(self):
         """Cancel the subscription so no more callbacks fire."""
+        self._stream_args = None
         if self._sub is not None:
             try:
                 self.destroy_subscription(self._sub)
@@ -1316,7 +1338,10 @@ def main():
         guard_nodes.append(PointCloudGuard(sn))
         print(f"  → PointCloud guard: SN:{sn} Depth+Color hidden subscribers")
 
-    for topic, label, msg_type in streams_info:
+    # OD holds the raw RGB producer open. Adding compressed color rebuilds it,
+    # so wait for that camera's first compressed frame before opening raw Color.
+    pending_color = _deferred_color_streams(streams_info, args.od)
+    for i, (topic, label, msg_type) in enumerate(streams_info):
         node_name = sanitize(f"d555_viewer_{label}_{uuid.uuid4().hex[:6]}")
         min_fps = args.min_fps
         if min_fps is None:
@@ -1329,7 +1354,8 @@ def main():
             if match:
                 od_topic = f"/realsense/D555_{match.group(1)}_ObjectDetection"
         node = Viewer(topic, msg_type, node_name, st,
-                      render_frames=gui_mode, od_topic=od_topic)
+                      render_frames=gui_mode, od_topic=od_topic,
+                      defer_stream=i in pending_color)
         states.append(st)
         nodes.append(node)
         labels.append(label)
@@ -1431,6 +1457,8 @@ def main():
         _log(f"Headless mode – Ctrl-C or --duration {duration}s to exit")
 
     # ── main loop ─────────────────────────────────────────────────────────────
+    # A missing compressed stream must not block raw Color indefinitely.
+    color_deadline = start_time + (min(5.0, duration / 2) if duration > 0 else 5.0)
     last_render = 0.0
     last_log = 0.0
     _LOG_INTERVAL = 2.0    # print status line every 2s in headless mode
@@ -1444,6 +1472,15 @@ def main():
             if duration > 0 and (now - start_time) >= duration:
                 _log(f"Duration {duration}s reached – exiting.")
                 break
+
+            for i, peer in list(pending_color.items()):
+                with states[peer].lock:
+                    ready = states[peer].count > 0
+                if ready or now >= color_deadline:
+                    if not ready:
+                        _log(f"Still waiting for {labels[peer]}, starting Color anyway")
+                    nodes[i].start_stream()
+                    del pending_color[i]
 
             # ── GUI event handling ────────────────────────────────────────────
             if gui_mode:
