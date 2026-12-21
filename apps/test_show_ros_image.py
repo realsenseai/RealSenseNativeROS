@@ -4,7 +4,18 @@
 import unittest
 from unittest.mock import patch
 
-from show_ros_image import StreamState, _make_file_tag
+from show_ros_image import CompressedImage, StreamState, Viewer, _make_file_tag
+
+
+class ViewerTest(unittest.TestCase):
+    @patch("show_ros_image.Node.__init__", return_value=None)
+    @patch.object(Viewer, "get_logger")
+    @patch.object(Viewer, "create_subscription")
+    def test_od_subscription_precedes_compressed_color(self, subscribe, *_):
+        color = "/realsense/D555_555001_Color/compressed"
+        od = "/realsense/D555_555001_ObjectDetection"
+        Viewer(color, CompressedImage, "viewer", StreamState(), od_topic=od)
+        self.assertEqual([call.args[1] for call in subscribe.call_args_list], [od, color])
 
 
 class FileTagTest(unittest.TestCase):

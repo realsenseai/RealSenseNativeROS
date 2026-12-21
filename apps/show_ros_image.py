@@ -615,14 +615,16 @@ class Viewer(Node):
             PointCloud2: self._cb_pointcloud,
             String: self._cb_string,
         }
-        self._sub = self.create_subscription(msg_type, topic, callbacks[msg_type], qos)
-        self.get_logger().info(f"[{topic}] {msg_type.__name__} BEST_EFFORT")
-
+        # OD starts the D555 RGB producer. Adding it after compressed color
+        # restarts that producer and interrupts the measured image stream.
         self._od_sub = None
         if od_topic:
             self._od_sub = self.create_subscription(
                 String, od_topic, self._cb_od, qos)
             self.get_logger().info(f"[{od_topic}] OD overlay enabled")
+
+        self._sub = self.create_subscription(msg_type, topic, callbacks[msg_type], qos)
+        self.get_logger().info(f"[{topic}] {msg_type.__name__} BEST_EFFORT")
 
     def unsubscribe(self):
         """Cancel the subscription so no more callbacks fire."""
